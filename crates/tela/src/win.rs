@@ -151,10 +151,92 @@ fn manda(ev: Ev) {
     }
 }
 
+// ---- diagnóstico (só teclas de SISTEMA: Tab, F4, Win, Esc, Alt — nunca letras/números)
+
+static DIAG: Mutex<Option<mpsc::Sender<String>>> = Mutex::new(None);
+static EVENTOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Botões do mouse que estão "apertados" lá no outro PC (bit 0 esq., 1 dir., 2 meio).
+static BOTOES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn diag(s: String) {
+    if let Ok(d) = DIAG.lock() {
+        if let Some(tx) = d.as_ref() {
+            let _ = tx.send(s);
+        }
+    }
+}
+
+fn eh_tecla_de_sistema(vk: u32) -> bool {
+    matches!(vk, 0x09 | 0x73 | 0x5B | 0x5C | 0x1B | 0xA4 | 0xA5 | 0x12)
+}
+
+fn nome_vk(vk: u32) -> &'static str {
+    match vk {
+        0x09 => "Tab",
+        0x73 => "F4",
+        0x5B | 0x5C => "Win",
+        0x1B => "Esc",
+        _ => "Alt",
+    }
+}
+
+fn hora() -> String {
+    let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0) as u64;
+    format!("{:02}:{:02}:{:02}.{:03}Z", (ms / 3_600_000) % 24, (ms / 60_000) % 60, (ms / 1000) % 60, ms % 1000)
+}
+
+/// Grava o diagnóstico em %APPDATA%\Silli\teclado-diag.log (numa thread à parte: o gancho não
+/// pode esperar disco). Passou de 512 KB, recomeça.
+fn liga_diagnostico() {
+    let (tx, rx) = mpsc::channel::<String>();
+    *DIAG.lock().unwrap() = Some(tx);
+    std::thread::spawn(move || {
+        use std::io::Write;
+        let p = crate::config::pasta().join("teclado-diag.log");
+        let _ = std::fs::create_dir_all(crate::config::pasta());
+        for linha in rx {
+            if std::fs::metadata(&p).map(|m| m.len() > 512 * 1024).unwrap_or(false) {
+                let _ = std::fs::remove_file(&p);
+            }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+                let _ = writeln!(f, "{} {linha}", hora());
+            }
+        }
+    });
+}
+
+/// A janela avisa quais botões mandou "apertar" lá — o vigia solta se o foco sair.
+pub fn marca_botao(i: u8, desce: bool) {
+    if desce {
+        BOTOES.fetch_or(1 << i, Ordering::Relaxed);
+    } else {
+        BOTOES.fetch_and(!(1 << i), Ordering::Relaxed);
+    }
+}
+
 /// Com a sessão ativa e a janela do Silli em foco, TODA tecla vai pro outro PC (inclusive Win,
 /// Alt+Tab…) e não age aqui. Exceções (atalhos do Silli): Ctrl+Alt+Enter = tela cheia,
 /// Ctrl+Alt+M = próximo monitor. As teclas vão direto pra rede, sem esperar a janela redesenhar.
 unsafe extern "system" fn gancho(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    EVENTOS.fetch_add(1, Ordering::Relaxed);
+    if code == HC_ACTION as i32 {
+        let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+        let captura = CAPTURA.load(Ordering::Relaxed);
+        if captura && eh_tecla_de_sistema(k.vkCode) {
+            let alvo = JANELA.load(Ordering::Relaxed);
+            let fg = GetForegroundWindow().0 as isize;
+            let injetada = (k.flags & LLKHF_INJECTED).0 != 0;
+            let desce = matches!(wparam.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            let decisao = if injetada {
+                "PASSOU (tecla injetada por outro programa)".to_string()
+            } else if fg != alvo {
+                format!("PASSOU (em foco: janela {fg:#x}, Silli é {alvo:#x})")
+            } else {
+                "capturada".to_string()
+            };
+            diag(format!("{} {} → {decisao}", nome_vk(k.vkCode), if desce { "desce" } else { "sobe" }));
+        }
+    }
     if code == HC_ACTION as i32 && CAPTURA.load(Ordering::Relaxed) {
         let k = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let alvo = JANELA.load(Ordering::Relaxed);
@@ -206,23 +288,60 @@ unsafe extern "system" fn gancho(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
 pub fn instala_gancho(saida: mpsc::Sender<Ev>, acorda: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
     *SAIDA.lock().unwrap() = Some(saida);
     let _ = ACORDA.set(Box::new(acorda));
+    liga_diagnostico();
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     std::thread::Builder::new()
         .name("gancho-teclado".into())
         .spawn(move || unsafe {
             use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
             let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-            let r = GetModuleHandleW(None)
-                .map_err(|e| e.to_string())
-                .and_then(|m| SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), Some(m.into()), 0).map_err(|e| e.to_string()));
-            let ok = r.is_ok();
+            let instala = || GetModuleHandleW(None).map_err(|e| e.to_string()).and_then(|m| SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), Some(m.into()), 0).map_err(|e| e.to_string()));
+            let r = instala();
+            let mut atual = r.as_ref().ok().copied();
             let _ = tx.send(r.map(|_| ()));
-            if ok {
-                let mut msg = MSG::default();
-                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                    let _ = TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
+            if atual.is_none() {
+                return;
+            }
+            // A cada 15 s reinstala: se o Windows tiver tirado o gancho em silêncio, ele volta.
+            let _ = SetTimer(None, 0, 15_000, None);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                if msg.message == WM_TIMER {
+                    if let Ok(novo) = instala() {
+                        if let Some(velho) = atual.replace(novo) {
+                            let _ = UnhookWindowsHookEx(velho);
+                        }
+                    }
+                    continue;
                 }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    // Vigia do foco: independe da janela redesenhar (minimizada ela nem redesenha). Saiu o foco
+    // com tecla ou botão apertado lá → solta tudo lá, pra nada ficar preso.
+    std::thread::Builder::new()
+        .name("vigia-foco".into())
+        .spawn(|| {
+            let mut tinha = false;
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let foco = CAPTURA.load(Ordering::Relaxed) && janela_em_foco();
+                if tinha && !foco {
+                    let teclas = APERTADAS.lock().map(|a| a.len()).unwrap_or(0);
+                    solta_tudo();
+                    let b = BOTOES.swap(0, Ordering::Relaxed);
+                    for i in 0..3u8 {
+                        if b & (1 << i) != 0 {
+                            manda(Ev::Botao { botao: i, desce: false });
+                        }
+                    }
+                    if teclas > 0 || b != 0 {
+                        diag(format!("perdeu o foco: soltei {teclas} tecla(s) e {} botão(ões) no outro PC", b.count_ones()));
+                    }
+                }
+                tinha = foco;
             }
         })
         .map_err(|e| e.to_string())?;

@@ -835,6 +835,7 @@ impl AppSilli {
                 for i in 0..3 {
                     if self.botoes[i] {
                         self.botoes[i] = false;
+                        win::marca_botao(i as u8, false);
                         self.manda(Ev::Botao { botao: i as u8, desce: false });
                     }
                 }
@@ -875,6 +876,7 @@ impl AppSilli {
                     continue; // clique que começou fora da imagem (na barra) não vai pro outro lado
                 }
                 self.botoes[i] = baixo[i];
+                win::marca_botao(i as u8, baixo[i]);
                 self.manda(Ev::Botao { botao: i as u8, desce: baixo[i] });
             }
         }
