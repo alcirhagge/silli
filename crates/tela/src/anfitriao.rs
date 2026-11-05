@@ -357,7 +357,7 @@ fn manda_resposta(em: &mut Emissor, r: u8) {
 /// Faz o aperto de mão. Some(nome de quem entrou) com a cifra já ligada; None = não entrou.
 pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str, estado: &Arc<Mutex<EstadoAnfitriao>>, falhas: &Falhas, aceitar_tudo: bool) -> io::Result<Option<String>> {
     let par = em.par();
-    let d = aperto::desafio(id, codigo);
+    let d = aperto::desafio(id, codigo, &aperto::meu_nome());
     let inicio = Instant::now();
     let mut ultimo = None::<Instant>;
     let pedido = loop {

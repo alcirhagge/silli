@@ -21,6 +21,7 @@ mod entrada;
 mod instalar;
 mod libav;
 mod quadro;
+mod recentes;
 mod registro;
 mod rtp;
 mod util;
@@ -155,7 +156,7 @@ fn quem_ve(args: &[String], conectar: Option<(u32, String)>) -> io::Result<()> {
     if args.iter().any(|a| a == "--sem-janela") {
         let (c, tx_cmd, rede) = sobe_quem_ve(porta, &cfg, exige_cifra)?;
         if let Some((codigo, senha)) = conectar {
-            let _ = tx_cmd.send(Cmd::Conectar { codigo, senha });
+            let _ = tx_cmd.send(Cmd::Conectar { codigo, senha, lembrar: false });
         }
         let _ = c;
         return rede.join().unwrap_or_else(|_| Err(io::Error::other("a thread de rede caiu")));
@@ -195,6 +196,7 @@ struct Compartilhado {
     painel: Mutex<Painel>,
     medidas: Mutex<Medidas>,
     ctx: OnceLock<egui::Context>,
+    recentes: Mutex<Vec<recentes::Recente>>,
 }
 
 impl Compartilhado {
@@ -217,8 +219,8 @@ enum ParaDecodificar {
 }
 
 enum Cmd {
-    /// Senha vazia = pede pra pessoa do outro PC aceitar.
-    Conectar { codigo: u32, senha: String },
+    /// Senha vazia = pede pra pessoa do outro PC aceitar. `lembrar` = guardar a senha (DPAPI) nos recentes.
+    Conectar { codigo: u32, senha: String, lembrar: bool },
     /// Sai da sessão (ou desiste da tentativa) aqui mesmo.
     Encerrar,
 }
@@ -285,6 +287,9 @@ struct Pendente {
     chave_pc: Option<[u8; 32]>,
     /// Resposta já calculada pro desafio repetido (mesmo nonce → mesma resposta, mesmas chaves).
     cache: Option<([u8; 16], Vec<u8>)>,
+    lembrar: bool,
+    /// Nome do PC acessado (veio assinado no desafio) — vai pros recentes.
+    nome_pc: Option<String>,
 }
 
 fn encerra_local(rx: &mut Receptor, c: &Compartilhado, tx_dec: &mpsc::Sender<ParaDecodificar>) {
@@ -308,7 +313,7 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
         // Pedido de conexão por código: pergunta ao ponto de encontro (pelo MESMO socket da sessão).
         while let Ok(cmd) = rx_cmd.try_recv() {
             match cmd {
-                Cmd::Conectar { codigo, senha } => {
+                Cmd::Conectar { codigo, senha, lembrar } => {
                     if pontos.is_empty() {
                         c.aviso("nenhum ponto de encontro configurado");
                         continue;
@@ -319,7 +324,7 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                         rx.envia_para(&Msg::Procura { codigo, pedido, locais }.bytes(), *p);
                     }
                     c.aviso(format!("procurando {}…", formata_codigo(codigo)));
-                    pendente = Some(Pendente { codigo, senha, pedido, desde: Instant::now(), chave_pc: None, cache: None });
+                    pendente = Some(Pendente { codigo, senha, pedido, desde: Instant::now(), chave_pc: None, cache: None, lembrar, nome_pc: None });
                 }
                 Cmd::Encerrar => {
                     if rx.sessao.is_some() {
@@ -410,6 +415,7 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                                 rx.envia_ao_par(&pkt);
                                 let msg = if p.senha.trim().is_empty() { "pedindo pra pessoa do outro PC aceitar…" } else { "conferindo a senha…" };
                                 p.cache = Some((d.nonce, pkt));
+                                p.nome_pc = Some(d.nome()); // assinatura já conferida em `responde`
                                 c.aviso(msg);
                             }
                             Err(m) => {
@@ -423,6 +429,11 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                             aperto::ACEITO => {
                                 rx.confirma_cifra();
                                 c.aviso("");
+                                if let Some(p) = &pendente {
+                                    let nome = p.nome_pc.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| formata_codigo(p.codigo));
+                                    let senha = (p.lembrar && !p.senha.trim().is_empty()).then(|| p.senha.trim());
+                                    recentes::lembra(&mut c.recentes.lock().unwrap(), p.codigo, &nome, senha);
+                                }
                             }
                             aperto::AGUARDANDO => c.aviso(aperto::texto_resposta(r)),
                             _ => {
@@ -519,6 +530,7 @@ fn sobe_quem_ve_com_ev(porta: u16, cfg: &Config, exige_cifra: bool) -> io::Resul
     println!("silli: recebendo em UDP {porta} (decodificador: {})", lib.pasta.display());
     let pontos: Vec<SocketAddr> = cfg.pontos.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
     let c: Arc<Compartilhado> = Arc::default();
+    *c.recentes.lock().unwrap() = recentes::carrega();
     let (tx_dec, rx_dec) = mpsc::channel::<ParaDecodificar>();
     let c_dec = c.clone();
     std::thread::spawn(move || thread_decodificadora(lib, rx_dec, c_dec));
@@ -533,7 +545,7 @@ fn sobe_quem_ve_com_ev(porta: u16, cfg: &Config, exige_cifra: bool) -> io::Resul
 fn janela_quem_ve(porta: u16, cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, conectar: Option<(u32, String)>, exige_cifra: bool, fecha_minimiza: bool) -> io::Result<()> {
     let (c, tx_ev, tx_cmd, _rede) = sobe_quem_ve_com_ev(porta, &cfg, exige_cifra)?;
     if let Some((codigo, senha)) = conectar {
-        let _ = tx_cmd.send(Cmd::Conectar { codigo, senha });
+        let _ = tx_cmd.send(Cmd::Conectar { codigo, senha, lembrar: false });
     }
     let opcoes = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title("Silli").with_inner_size([1280.0, 760.0]),
@@ -591,6 +603,7 @@ struct AppSilli {
     sair: bool,
     /// Último pedido de aceite que já trouxe a janela pra frente.
     pedido_visto: u64,
+    lembrar_senha: bool,
 }
 
 impl AppSilli {
@@ -603,6 +616,7 @@ impl AppSilli {
             fecha_minimiza,
             sair: false,
             pedido_visto: 0,
+            lembrar_senha: false,
             campo_codigo: String::new(),
             campo_senha: String::new(),
             textura: None,
@@ -734,12 +748,13 @@ impl AppSilli {
                     ui.add_space(4.0);
                     ui.label("Senha (opcional)");
                     let r2 = ui.add(egui::TextEdit::singleline(&mut self.campo_senha).password(true).hint_text("em branco = pedir pra aceitarem").desired_width(220.0));
-                    ui.add_space(8.0);
+                    ui.checkbox(&mut self.lembrar_senha, "lembrar a senha neste PC").on_hover_text("Guardada protegida pelo Windows (DPAPI): só o seu usuário, neste PC, consegue usar.");
+                    ui.add_space(6.0);
                     let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let codigo = le_codigo(&self.campo_codigo);
                     let pode = codigo.is_some();
                     if (ui.add_enabled(pode, egui::Button::new("  Conectar  ")).clicked() || (enter && pode)) && codigo.is_some() {
-                        let _ = self.tx_cmd.send(Cmd::Conectar { codigo: codigo.unwrap(), senha: self.campo_senha.trim().to_string() });
+                        let _ = self.tx_cmd.send(Cmd::Conectar { codigo: codigo.unwrap(), senha: self.campo_senha.trim().to_string(), lembrar: self.lembrar_senha });
                     }
                     ui.add_space(8.0);
                     if !aviso.is_empty() {
@@ -747,6 +762,46 @@ impl AppSilli {
                     }
                 });
             });
+
+            // ---- conexões recentes
+            let lista = self.c.recentes.lock().map(|l| l.clone()).unwrap_or_default();
+            if !lista.is_empty() {
+                ui.add_space(16.0);
+                ui.group(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(egui::RichText::new("RECENTES").small().weak());
+                    ui.add_space(4.0);
+                    let mut conectar: Option<recentes::Recente> = None;
+                    let mut esquecer: Option<u32> = None;
+                    egui::Grid::new("recentes").num_columns(4).spacing([18.0, 6.0]).show(ui, |ui| {
+                        for r in &lista {
+                            ui.label(egui::RichText::new(&r.nome).strong());
+                            ui.label(egui::RichText::new(format!("{} · {}", formata_codigo(r.codigo), recentes::ha_quanto(r.quando))).weak().monospace());
+                            ui.label(if r.senha.is_some() { "senha salva" } else { "pede aceite" });
+                            ui.horizontal(|ui| {
+                                if ui.button("Conectar").clicked() {
+                                    conectar = Some(r.clone());
+                                }
+                                if ui.small_button("esquecer").on_hover_text("Tira da lista (e apaga a senha salva)").clicked() {
+                                    esquecer = Some(r.codigo);
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if let Some(r) = conectar {
+                        self.campo_codigo = formata_codigo(r.codigo);
+                        self.campo_senha.clear();
+                        let lembrar = r.senha.is_some();
+                        let _ = self.tx_cmd.send(Cmd::Conectar { codigo: r.codigo, senha: r.senha.unwrap_or_default(), lembrar });
+                    }
+                    if let Some(c) = esquecer {
+                        if let Ok(mut l) = self.c.recentes.lock() {
+                            recentes::esquece(&mut l, c);
+                        }
+                    }
+                });
+            }
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 ui.label(egui::RichText::new("Na sessão: Ctrl+Alt+Enter = tela cheia · Ctrl+Alt+M = próximo monitor · com a janela em foco, todas as teclas vão pro outro PC").small().weak());

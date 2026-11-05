@@ -68,12 +68,27 @@ impl Identidade {
     }
 }
 
-fn msg_assinada(temp: &[u8; 32], nonce: &[u8; 16], codigo: u32) -> Vec<u8> {
-    let mut m = b"silli-desafio-v1".to_vec();
+/// O nome do PC vai DENTRO da assinatura: quem vê pode mostrá-lo (recentes) sem risco de falsificação.
+fn msg_assinada(temp: &[u8; 32], nonce: &[u8; 16], codigo: u32, nome: &[u8]) -> Vec<u8> {
+    let mut m = b"silli-desafio-v2".to_vec();
     m.extend_from_slice(temp);
     m.extend_from_slice(nonce);
     m.extend_from_slice(&codigo.to_le_bytes());
+    m.extend_from_slice(nome);
     m
+}
+
+fn nome_curto(nome: &str) -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::new();
+    for ch in nome.chars().filter(|c| !c.is_control()) {
+        let mut b = [0u8; 4];
+        let s = ch.encode_utf8(&mut b);
+        if v.len() + s.len() > 64 {
+            break;
+        }
+        v.extend_from_slice(s.as_bytes());
+    }
+    v
 }
 
 fn transcrito(temp_pc: &[u8; 32], nonce: &[u8; 16], temp_quem_ve: &[u8; 32]) -> [u8; 32] {
@@ -114,15 +129,19 @@ pub struct Desafio {
     pub pacote: Vec<u8>,
 }
 
-pub fn desafio(id: &Identidade, codigo: u32) -> Desafio {
+/// `nome`: como este PC aparece pra quem vê (vai assinado junto).
+pub fn desafio(id: &Identidade, codigo: u32, nome: &str) -> Desafio {
     let temp = StaticSecret::from(aleatorio::<32>());
     let temp_pub = PublicKey::from(&temp).to_bytes();
     let nonce = aleatorio::<16>();
-    let assinatura: Signature = id.0.sign(&msg_assinada(&temp_pub, &nonce, codigo));
+    let nome = nome_curto(nome);
+    let assinatura: Signature = id.0.sign(&msg_assinada(&temp_pub, &nonce, codigo, &nome));
     let mut p = cab(DESAFIO);
     p.extend_from_slice(&temp_pub);
     p.extend_from_slice(&nonce);
     p.extend_from_slice(&assinatura.to_bytes());
+    p.push(nome.len() as u8);
+    p.extend_from_slice(&nome);
     Desafio { temp, temp_pub, nonce, codigo, pacote: p }
 }
 
@@ -187,13 +206,27 @@ pub struct DesafioRecebido {
     pub nonce: [u8; 16],
     temp_pc: [u8; 32],
     assinatura: [u8; 64],
+    nome_bytes: Vec<u8>,
+}
+
+impl DesafioRecebido {
+    /// Nome do PC acessado (só confiável depois que `responde` conferiu a assinatura).
+    pub fn nome(&self) -> String {
+        String::from_utf8_lossy(&self.nome_bytes).to_string()
+    }
 }
 
 pub fn le_desafio(b: &[u8]) -> Option<DesafioRecebido> {
-    if tipo(b)? != DESAFIO || b.len() < 4 + 32 + 16 + 64 {
+    if tipo(b)? != DESAFIO || b.len() < 4 + 32 + 16 + 64 + 1 {
         return None;
     }
-    Some(DesafioRecebido { temp_pc: b[4..36].try_into().ok()?, nonce: b[36..52].try_into().ok()?, assinatura: b[52..116].try_into().ok()? })
+    let n = (b[116] as usize).min(b.len() - 117);
+    Some(DesafioRecebido {
+        temp_pc: b[4..36].try_into().ok()?,
+        nonce: b[36..52].try_into().ok()?,
+        assinatura: b[52..116].try_into().ok()?,
+        nome_bytes: b[117..117 + n].to_vec(),
+    })
 }
 
 /// Responde ao desafio. `chave_pc` = identidade que o ponto de encontro entregou (None só no modo
@@ -201,7 +234,7 @@ pub fn le_desafio(b: &[u8]) -> Option<DesafioRecebido> {
 pub fn responde(d: &DesafioRecebido, chave_pc: Option<[u8; 32]>, codigo: u32, senha: &str, nome: &str) -> Result<(Vec<u8>, Cifra), &'static str> {
     if let Some(k) = chave_pc {
         let vk = VerifyingKey::from_bytes(&k).map_err(|_| "a identidade do PC veio inválida do ponto de encontro")?;
-        vk.verify_strict(&msg_assinada(&d.temp_pc, &d.nonce, codigo), &Signature::from_bytes(&d.assinatura))
+        vk.verify_strict(&msg_assinada(&d.temp_pc, &d.nonce, codigo, &d.nome_bytes), &Signature::from_bytes(&d.assinatura))
             .map_err(|_| "a identidade do outro PC NÃO confere — conexão abortada (possível interceptação)")?;
     }
     let temp = StaticSecret::from(aleatorio::<32>());
@@ -233,8 +266,9 @@ mod testes {
     fn conversa(senha_qv: &str, senha_pc: &str, chave_certa: bool) -> Result<(bool, bool), &'static str> {
         let id = Identidade::de_semente([7; 32]);
         let outro = Identidade::de_semente([8; 32]);
-        let d = desafio(&id, 123_456_789);
+        let d = desafio(&id, 123_456_789, "alcir @ PC-CASA");
         let rec = le_desafio(&d.pacote).unwrap();
+        assert_eq!(rec.nome(), "alcir @ PC-CASA");
         let chave = if chave_certa { id.publica() } else { outro.publica() };
         let (pedido_b, mut cifra_qv) = responde(&rec, Some(chave), 123_456_789, senha_qv, "fulano @ PC")?;
         let pedido = le_pedido(&pedido_b).unwrap();

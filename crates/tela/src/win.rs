@@ -198,15 +198,35 @@ unsafe extern "system" fn gancho(code: i32, wparam: WPARAM, lparam: LPARAM) -> L
     CallNextHookEx(None, code, wparam, lparam)
 }
 
-/// Instala o gancho na thread atual (que precisa ter laço de mensagens — a da janela tem).
+/// Instala o gancho numa THREAD SÓ DELE, com laço de mensagens próprio e prioridade alta.
+///
+/// Por quê: o Windows chama o gancho pela fila de mensagens da thread que o instalou e, se ele
+/// demora (padrão ~300 ms – 1 s), REMOVE o gancho em silêncio. Na thread da janela — que sobe 60
+/// imagens 1080p/s pra placa de vídeo — isso acontecia e o teclado "parava de funcionar" (05/11).
 pub fn instala_gancho(saida: mpsc::Sender<Ev>, acorda: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
     *SAIDA.lock().unwrap() = Some(saida);
     let _ = ACORDA.set(Box::new(acorda));
-    unsafe {
-        let m = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-        SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), Some(m.into()), 0).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    let (tx, rx) = mpsc::channel::<Result<(), String>>();
+    std::thread::Builder::new()
+        .name("gancho-teclado".into())
+        .spawn(move || unsafe {
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            let r = GetModuleHandleW(None)
+                .map_err(|e| e.to_string())
+                .and_then(|m| SetWindowsHookExW(WH_KEYBOARD_LL, Some(gancho), Some(m.into()), 0).map_err(|e| e.to_string()));
+            let ok = r.is_ok();
+            let _ = tx.send(r.map(|_| ()));
+            if ok {
+                let mut msg = MSG::default();
+                while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv().map_err(|e| e.to_string())?
 }
 
 pub fn define_janela(hwnd: isize) {
