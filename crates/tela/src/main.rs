@@ -23,6 +23,7 @@ mod entrada;
 mod instalar;
 mod latencia;
 mod libav;
+mod nv12_gl;
 mod quadro;
 mod recentes;
 mod registro;
@@ -181,11 +182,6 @@ fn quem_ve(args: &[String], conectar: Option<(u32, String)>) -> io::Result<()> {
 
 #[derive(Default)]
 struct Painel {
-    /// Última imagem decodificada, no tamanho original (a placa de vídeo faz a escala).
-    imagem: Vec<egui::Color32>,
-    w: usize,
-    h: usize,
-    nova: bool,
     monitor: u8,
     monitores: u8,
     /// Com quem está a sessão (None = tela inicial).
@@ -206,12 +202,22 @@ struct Medidas {
 #[derive(Default)]
 struct Compartilhado {
     painel: Mutex<Painel>,
+    video: Arc<Mutex<nv12_gl::Frame>>,
     medidas: Mutex<Medidas>,
     ctx: OnceLock<egui::Context>,
     recentes: Mutex<Vec<recentes::Recente>>,
 }
 
 impl Compartilhado {
+    fn limpa_video(&self) {
+        if let Ok(mut f) = self.video.lock() {
+            f.width = 0;
+            f.height = 0;
+            f.bytes.clear();
+            f.generation = f.generation.wrapping_add(1);
+        }
+    }
+
     fn redesenha(&self) {
         if let Some(c) = self.ctx.get() {
             c.request_repaint();
@@ -239,7 +245,7 @@ enum Cmd {
 
 fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar>, c: Arc<Compartilhado>) {
     let mut dec: Option<(Decodificador<'static>, Codec, bool)> = None;
-    let mut img: Vec<egui::Color32> = Vec::new();
+    let mut nv12 = Vec::new();
     while let Ok(primeira) = rx.recv() {
         let mut lote = vec![primeira];
         while let Ok(m) = rx.try_recv() {
@@ -253,7 +259,7 @@ fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar
                 continue;
             };
             if dec.as_ref().is_none_or(|(_, cd, _)| *cd != cab.codec) {
-                match Decodificador::novo(lib, cab.codec.formato_ffmpeg(), "rgba") {
+                match Decodificador::novo(lib, cab.codec.formato_ffmpeg()) {
                     Ok(d) => dec = Some((d, cab.codec, false)),
                     Err(e) => {
                         eprintln!("erro no decodificador: {e}");
@@ -270,19 +276,22 @@ fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar
                 *comecou = true;
             }
             let (lw, lh) = (cab.largura as usize, cab.altura as usize);
-            img.resize(lw * lh, egui::Color32::BLACK);
-            // Color32 são 4 bytes [r, g, b, a]: o decodificador escreve RGBA direto no buffer.
-            let bytes = unsafe { std::slice::from_raw_parts_mut(img.as_mut_ptr() as *mut u8, img.len() * 4) };
-            if let Saida::Imagem = d.alimenta(&dados, Some(i) == ultimo, bytes, lw, lh) {
+            nv12.resize(lw * lh * 3 / 2, 0);
+            if let Saida::Imagem = d.alimenta(&dados, Some(i) == ultimo, &mut nv12, lw, lh) {
                 let agora = agora_us();
                 {
                     let mut m = c.medidas.lock().unwrap();
                     m.decodificar.push(agora.saturating_sub(chegou));
                     m.quadros += 1;
                 }
+                {
+                    let mut video = c.video.lock().unwrap();
+                    std::mem::swap(&mut video.bytes, &mut nv12);
+                    (video.width, video.height) = (lw, lh);
+                    video.generation = video.generation.wrapping_add(1);
+                }
                 let mut p = c.painel.lock().unwrap();
-                std::mem::swap(&mut p.imagem, &mut img);
-                (p.w, p.h, p.monitor, p.monitores, p.nova) = (lw, lh, cab.monitor, cab.monitores, true);
+                (p.monitor, p.monitores) = (cab.monitor, cab.monitores);
                 drop(p);
                 c.redesenha();
             }
@@ -309,8 +318,8 @@ fn encerra_local(rx: &mut Receptor, c: &Compartilhado, tx_dec: &mpsc::Sender<Par
     let _ = tx_dec.send(ParaDecodificar::Reinicia);
     let mut p = c.painel.lock().unwrap();
     p.par = None;
-    p.w = 0;
     drop(p);
+    c.limpa_video();
     c.redesenha();
 }
 
@@ -465,8 +474,8 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                     }
                     let mut p = c.painel.lock().unwrap();
                     p.par = None;
-                    p.w = 0;
                     drop(p);
+                    c.limpa_video();
                     c.redesenha();
                 }
             }
@@ -602,7 +611,7 @@ struct AppSilli {
     estado: Arc<Mutex<EstadoAnfitriao>>,
     campo_codigo: String,
     campo_senha: String,
-    textura: Option<egui::TextureHandle>,
+    nv12: nv12_gl::Renderer,
     origem: (usize, usize),
     rect_imagem: Option<egui::Rect>,
     tela_cheia: bool,
@@ -631,7 +640,7 @@ impl AppSilli {
             lembrar_senha: false,
             campo_codigo: String::new(),
             campo_senha: String::new(),
-            textura: None,
+            nv12: nv12_gl::Renderer::default(),
             origem: (0, 0),
             rect_imagem: None,
             tela_cheia: false,
@@ -914,27 +923,15 @@ impl eframe::App for AppSilli {
         }
 
         let (monitor, monitores, par, status, aviso) = {
-            let mut p = self.c.painel.lock().unwrap();
-            if p.nova && p.w > 0 {
-                p.nova = false;
-                let (w, h) = (p.w, p.h);
-                let img = std::mem::take(&mut p.imagem);
-                drop(p);
-                self.origem = (w, h);
-                let ci = egui::ColorImage::new([w, h], img);
-                // Mipmap: quando a janela é menor que a tela de origem, a redução fica suave.
-                let op = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-                match &mut self.textura {
-                    Some(t) => t.set(ci, op),
-                    None => self.textura = Some(ctx.load_texture("tela", ci, op)),
-                }
-                p = self.c.painel.lock().unwrap();
-            }
-            if p.par.is_none() {
-                self.textura = None;
-            }
+            let p = self.c.painel.lock().unwrap();
             (p.monitor, p.monitores, p.par, p.status.clone(), p.aviso.clone())
         };
+        let (video_w, video_h) = {
+            let f = self.c.video.lock().unwrap();
+            (f.width, f.height)
+        };
+        let has_video = video_w > 0 && video_h > 0;
+        if has_video { self.origem = (video_w, video_h); }
         win::captura(par.is_some());
         if win::pediu_monitor() && par.is_some() && monitores > 1 {
             self.manda(Ev::Controle { cmd: CMD_MONITOR, arg: ((monitor + 1) % monitores) as u16 });
@@ -957,19 +954,16 @@ impl eframe::App for AppSilli {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
             let area = ui.max_rect();
-            match &self.textura {
-                Some(t) => {
+            if has_video {
                     let (ow, oh) = (self.origem.0 as f32, self.origem.1 as f32);
                     let e = (area.width() / ow).min(area.height() / oh);
                     let r = egui::Rect::from_center_size(area.center(), egui::vec2((ow * e).round(), (oh * e).round()));
-                    ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                    self.nv12.paint(ui.painter(), r, self.c.video.clone());
                     self.rect_imagem = Some(r);
-                }
-                None => {
+            } else {
                     self.rect_imagem = None;
                     let txt = if aviso.is_empty() { "Recebendo a primeira imagem…".to_string() } else { aviso.clone() };
                     ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, txt, egui::FontId::proportional(18.0), egui::Color32::GRAY);
-                }
             }
         });
         if self.tela_cheia {

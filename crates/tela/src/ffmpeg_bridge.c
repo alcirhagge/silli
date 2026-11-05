@@ -105,3 +105,47 @@ int silli_d3d11_copy_frame(void *context, AVFrame *frame, void *source,
 void silli_avctx_hw_frames_ctx(AVCodecContext *ctx, AVBufferRef *frames) {
     ctx->hw_frames_ctx = frames;
 }
+
+static enum AVPixelFormat silli_d3d11_get_format(AVCodecContext *ctx,
+                                                  const enum AVPixelFormat *formats) {
+    (void)ctx;
+    for (const enum AVPixelFormat *p = formats; *p != AV_PIX_FMT_NONE; ++p)
+        if (*p == AV_PIX_FMT_D3D11)
+            return *p;
+    return formats[0];
+}
+
+void silli_avctx_use_d3d11_decoder(AVCodecContext *ctx, AVBufferRef *device) {
+    ctx->hw_device_ctx = device;
+    ctx->get_format = silli_d3d11_get_format;
+}
+
+void silli_d3d11_device_handles(AVBufferRef *ref, void **device, void **context) {
+    AVHWDeviceContext *ctx = (AVHWDeviceContext *)ref->data;
+    AVD3D11VADeviceContext *d3d = (AVD3D11VADeviceContext *)ctx->hwctx;
+    *device = d3d->device;
+    *context = d3d->device_context;
+    if (*device) ID3D11Device_AddRef((ID3D11Device *)*device);
+    if (*context) ID3D11DeviceContext_AddRef((ID3D11DeviceContext *)*context);
+}
+
+int silli_d3d11_frame_copy_to_staging(void *context, const AVFrame *frame,
+                                      void *staging, int source_x, int source_y,
+                                      int width, int height) {
+    ID3D11Texture2D *source = (ID3D11Texture2D *)frame->data[0];
+    D3D11_TEXTURE2D_DESC src_desc, dst_desc;
+    ID3D11Texture2D_GetDesc(source, &src_desc);
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)staging, &dst_desc);
+    if (source_x < 0 || source_y < 0 || (int)src_desc.Width < source_x + width ||
+        (int)src_desc.Height < source_y + height ||
+        (int)dst_desc.Width != width || (int)dst_desc.Height != height ||
+        src_desc.Format != dst_desc.Format)
+        return -1;
+    UINT index = (UINT)(uintptr_t)frame->data[1];
+    D3D11_BOX visible = { (UINT)source_x, (UINT)source_y, 0,
+                          (UINT)(source_x + width), (UINT)(source_y + height), 1 };
+    ID3D11DeviceContext_CopySubresourceRegion((ID3D11DeviceContext *)context,
+        (ID3D11Resource *)staging, 0, 0, 0, 0, (ID3D11Resource *)source,
+        index, &visible);
+    return 0;
+}

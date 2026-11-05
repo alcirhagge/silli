@@ -18,7 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, InvalidateRect, UpdateWindow, PAINTSTRUCT, BLACK_BRUSH, WHITE_BRUSH};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GdiFlush, GetStockObject, InvalidateRect, UpdateWindow, PAINTSTRUCT, BLACK_BRUSH, WHITE_BRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -53,20 +53,23 @@ fn bits_codigo(tempo: u32) -> [bool; 32] {
     std::array::from_fn(|i| bruto[i / 8] & (1 << (i % 8)) != 0)
 }
 
+#[cfg(test)]
 fn decodifica(bytes: &[u8], largura: usize, altura: usize) -> Option<u32> {
-    if largura < X_CODIGO + LARGURA as usize || altura < Y_CODIGO + ALTURA as usize || bytes.len() < largura * altura * 4 {
+    if largura < X_CODIGO + LARGURA as usize || altura < Y_CODIGO + ALTURA as usize || bytes.len() < largura * altura * 3 / 2 {
         return None;
     }
-    let mut bruto = [0u8; 4];
-    for i in 0..32 {
+    let amostras = std::array::from_fn(|i| {
         let x = X_CODIGO + (i % COLUNAS) * CELULA as usize + CELULA as usize / 2;
         let y = Y_CODIGO + (i / COLUNAS) * CELULA as usize + CELULA as usize / 2;
-        let p = (y * largura + x) * 4;
-        let r = bytes[p] as u32;
-        let g = bytes[p + 1] as u32;
-        let b = bytes[p + 2] as u32;
-        let luma = (77 * r + 150 * g + 29 * b) >> 8;
-        if luma >= 128 {
+        bytes[y * largura + x]
+    });
+    decodifica_amostras(&amostras)
+}
+
+fn decodifica_amostras(amostras: &[u8; 32]) -> Option<u32> {
+    let mut bruto = [0u8; 4];
+    for (i, luma) in amostras.iter().enumerate() {
+        if *luma >= 128 {
             bruto[i / 8] |= 1 << (i % 8);
         }
     }
@@ -79,13 +82,13 @@ unsafe extern "system" fn procedimento(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
         WM_TIMER => {
             let _ = InvalidateRect(Some(hwnd), None, false);
             let _ = UpdateWindow(hwnd);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
             LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            let bits = bits_codigo(qpc_tempo());
-            for (i, bit) in bits.into_iter().enumerate() {
+            for (i, bit) in bits_codigo(qpc_tempo()).into_iter().enumerate() {
                 let x = (i % COLUNAS) as i32 * CELULA;
                 let y = (i / COLUNAS) as i32 * CELULA;
                 let r = RECT { left: x, top: y, right: x + CELULA, bottom: y + CELULA };
@@ -93,6 +96,7 @@ unsafe extern "system" fn procedimento(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                 let _ = FillRect(dc, &r, windows::Win32::Graphics::Gdi::HBRUSH(pincel.0));
             }
             let _ = EndPaint(hwnd, &ps);
+            let _ = GdiFlush();
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -142,6 +146,9 @@ impl Sobreposicao {
             let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, LARGURA, ALTURA, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let _ = SetTimer(Some(hwnd), 1, 1, None);
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = UpdateWindow(hwnd);
+            let _ = GdiFlush();
             let _ = tx.send(Ok(hwnd.0 as isize));
             let mut msg = MSG::default();
             while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -166,24 +173,24 @@ fn thread_receptor(sock: UdpSocket, parar: Arc<AtomicBool>, amostras: Arc<Mutex<
     let lib = Libav::carrega().map_err(io::Error::other)?;
     let mut rx = Receptor::new(sock);
     let mut dec: Option<(Decodificador<'_>, crate::rtp::Codec)> = None;
-    let mut rgba = Vec::new();
+    let mut luma = [0u8; 32];
     while !parar.load(Ordering::Relaxed) {
         for evento in rx.passo(Duration::from_millis(3))? {
             let EventoRx::Quadro(q) = evento else { continue };
             let Some((cab, dados)) = desembala(&q.dados) else { continue };
             let novo = dec.as_ref().is_none_or(|(_, codec)| *codec != cab.codec);
             if novo {
-                dec = Some((Decodificador::novo(&lib, cab.codec.formato_ffmpeg(), "rgba").map_err(io::Error::other)?, cab.codec));
+                let d = Decodificador::novo(&lib, cab.codec.formato_ffmpeg()).map_err(io::Error::other)?;
+                println!("  decoder {}: {}", cab.codec.formato_ffmpeg(), if d.usa_d3d11_va() { "D3D11VA" } else { "CPU" });
+                dec = Some((d, cab.codec));
             }
             let (d, _) = dec.as_mut().unwrap();
-            let (w, h) = (cab.largura as usize, cab.altura as usize);
-            rgba.resize(w * h * 4, 0);
             let inicio_decode = std::time::Instant::now();
-            let saida = d.alimenta(dados, true, &mut rgba, w, h);
+            let saida = d.alimenta_luma(dados, X_CODIGO, Y_CODIGO, &mut luma);
             custo_decode.lock().unwrap().push(inicio_decode.elapsed().as_micros() as u64);
             if matches!(saida, Saida::Imagem) {
                 quadros.fetch_add(1, Ordering::Relaxed);
-                if let Some(t) = decodifica(&rgba, w, h) {
+                if let Some(t) = decodifica_amostras(&luma) {
                     let agora = qpc_tempo();
                     let decimos = (agora.wrapping_sub(t)) & MASCARA_TEMPO;
                     if decimos < 0x0080_0000 {
@@ -283,21 +290,21 @@ mod testes {
     fn luma_le_codigo_em_imagem_sintetica() {
         let (w, h) = (1920usize, 1080usize);
         let t = 0x0012_3456;
-        let mut img = vec![0u8; w * h * 4];
+        let mut img = vec![16u8; w * h * 3 / 2];
         for (i, bit) in bits_codigo(t).into_iter().enumerate() {
-            let v = if bit { 255 } else { 0 };
+            let v = if bit { 235 } else { 16 };
             let x0 = X_CODIGO + (i % COLUNAS) * CELULA as usize;
             let y0 = Y_CODIGO + (i / COLUNAS) * CELULA as usize;
             for y in y0..y0 + CELULA as usize {
                 for x in x0..x0 + CELULA as usize {
-                    let p = (y * w + x) * 4;
-                    img[p..p + 4].copy_from_slice(&[v, v, v, 255]);
+                    let p = y * w + x;
+                    img[p] = v;
                 }
             }
         }
         assert_eq!(decodifica(&img, w, h), Some(t));
-        let p = ((Y_CODIGO + 8) * w + X_CODIGO + 8) * 4;
-        for canal in &mut img[p..p + 3] { *canal ^= 255; }
+        let p = (Y_CODIGO + 8) * w + X_CODIGO + 8;
+        img[p] = if img[p] == 235 { 16 } else { 235 };
         assert_ne!(decodifica(&img, w, h), Some(t));
     }
 }

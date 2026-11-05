@@ -11,7 +11,8 @@ use crate::rtp::Codec;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 
 #[repr(C)]
 struct AVFrameInicio {
@@ -52,8 +53,6 @@ type GetPixFmt = unsafe extern "C" fn(*const c_char) -> c_int;
 type SwsGetCached = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, c_int, c_int, c_int, *mut c_void, *mut c_void, *const f64) -> *mut c_void;
 type SwsScale = unsafe extern "C" fn(*mut c_void, *const *const u8, *const c_int, c_int, c_int, *const *mut u8, *const c_int) -> c_int;
 type SwsFree = unsafe extern "C" fn(*mut c_void);
-type SwsAlloc = unsafe extern "C" fn() -> *mut c_void;
-type SwsScaleFrame = unsafe extern "C" fn(*mut c_void, *mut c_void, *const c_void) -> c_int;
 type FindEncoderByName = unsafe extern "C" fn(*const c_char) -> *const c_void;
 type SendFrame = unsafe extern "C" fn(*mut c_void, *const c_void) -> c_int;
 type ReceivePacket = unsafe extern "C" fn(*mut c_void, *mut c_void) -> c_int;
@@ -67,6 +66,7 @@ type HwFrameCtxInit = unsafe extern "C" fn(*mut c_void) -> c_int;
 type HwFrameGetBuffer = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int;
 type BufferRef = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type BufferUnref = unsafe extern "C" fn(*mut *mut c_void);
+type HwDeviceCtxCreate = unsafe extern "C" fn(*mut *mut c_void, c_int, *const c_char, *mut c_void, c_int) -> c_int;
 
 pub struct Libav {
     find_decoder_by_name: FindDecoderByName,
@@ -89,9 +89,6 @@ pub struct Libav {
     sws_get_cached: SwsGetCached,
     sws_scale: SwsScale,
     sws_free: SwsFree,
-    /// API nova do swscale (8.x): configura pelo próprio quadro e usa várias threads.
-    sws_alloc: Option<SwsAlloc>,
-    sws_scale_frame: Option<SwsScaleFrame>,
     find_encoder_by_name: FindEncoderByName,
     send_frame: SendFrame,
     receive_packet: ReceivePacket,
@@ -102,6 +99,7 @@ pub struct Libav {
     hw_frame_get_buffer: HwFrameGetBuffer,
     buffer_ref: BufferRef,
     buffer_unref: BufferUnref,
+    hw_device_ctx_create: HwDeviceCtxCreate,
     pub pasta: PathBuf,
     _libs: Vec<Library>,
 }
@@ -167,8 +165,6 @@ impl Libav {
                 sws_get_cached: f!(swscale, "sws_getCachedContext"),
                 sws_scale: f!(swscale, "sws_scale"),
                 sws_free: f!(swscale, "sws_freeContext"),
-                sws_alloc: swscale.get(b"sws_alloc_context\0").ok().map(|s| *s),
-                sws_scale_frame: swscale.get(b"sws_scale_frame\0").ok().map(|s| *s),
                 find_encoder_by_name: f!(avcodec, "avcodec_find_encoder_by_name"),
                 send_frame: f!(avcodec, "avcodec_send_frame"),
                 receive_packet: f!(avcodec, "avcodec_receive_packet"),
@@ -179,6 +175,7 @@ impl Libav {
                 hw_frame_get_buffer: f!(avutil, "av_hwframe_get_buffer"),
                 buffer_ref: f!(avutil, "av_buffer_ref"),
                 buffer_unref: f!(avutil, "av_buffer_unref"),
+                hw_device_ctx_create: f!(avutil, "av_hwdevice_ctx_create"),
                 pasta,
                 _libs: vec![swscale, avcodec, swr, avutil],
             };
@@ -193,10 +190,13 @@ pub struct Decodificador<'a> {
     pkt: *mut c_void,
     quadro: *mut c_void,
     sws: *mut c_void,
-    /// Contexto do modo novo (dinâmico, com threads) e o quadro de destino que aponta pro nosso buffer.
-    sws_novo: *mut c_void,
-    destino_q: *mut c_void,
-    bgra: c_int,
+    nv12_pix_fmt: c_int,
+    d3d11_pix_fmt: c_int,
+    hw_device_ref: *mut c_void,
+    d3d_device: Option<ID3D11Device>,
+    d3d_context: Option<ID3D11DeviceContext>,
+    staging: Option<ID3D11Texture2D>,
+    staging_size: (usize, usize),
     buf: Vec<u8>,
     /// Tamanho da imagem de origem do último quadro decodificado.
     pub origem: (usize, usize),
@@ -227,66 +227,245 @@ pub enum Saida {
 }
 
 impl<'a> Decodificador<'a> {
-    /// `formato_saida`: nome do formato de pixel da imagem final ("rgba" pra placa de vídeo, "bgra"…).
-    pub fn novo(lib: &'a Libav, codec: &str, formato_saida: &str) -> Result<Self, String> {
+    /// Creates a decoder that returns NV12. D3D11VA is attempted first; software decode is the fallback.
+    pub fn novo(lib: &'a Libav, codec: &str) -> Result<Self, String> {
         unsafe {
             let nome = CString::new(codec).unwrap();
-            let c = (lib.find_decoder_by_name)(nome.as_ptr());
-            if c.is_null() {
-                return Err(format!("decodificador {codec} não existe nestas DLLs"));
+            let decoder = (lib.find_decoder_by_name)(nome.as_ptr());
+            if decoder.is_null() {
+                return Err(format!("decodificador {codec} nao existe nestas DLLs"));
             }
-            let ctx = (lib.alloc_context3)(c);
-            let s = |k: &str, v: &str| {
-                let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
-                (lib.opt_set)(ctx, k.as_ptr(), v.as_ptr(), 0)
+            let nv12 = (lib.get_pix_fmt)(CString::new("nv12").unwrap().as_ptr());
+            let d3d11_pix_fmt = (lib.get_pix_fmt)(CString::new("d3d11").unwrap().as_ptr());
+            if nv12 < 0 || d3d11_pix_fmt < 0 {
+                return Err("NV12 ou D3D11 nao esta disponivel no FFmpeg".into());
+            }
+            let configurar = |ctx: *mut c_void| {
+                let set = |k: &str, v: &str| {
+                    let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
+                    (lib.opt_set)(ctx, k.as_ptr(), v.as_ptr(), 0)
+                };
+                let threads = std::env::var("SILLI_DEC_THREADS").unwrap_or_else(|_| "0".into());
+                let _ = set("thread_type", "slice");
+                let _ = set("threads", &threads);
+                let _ = set("flags", "+low_delay");
             };
-            // Sem threads de QUADRO (elas seguram quadros por definição). Threads de FATIA (slice) não
-            // seguram nada: dividem o mesmo quadro entre núcleos, se o encoder fatiou.
-            let threads = std::env::var("SILLI_DEC_THREADS").unwrap_or_else(|_| "0".into());
-            s("thread_type", "slice");
-            s("threads", &threads);
-            s("flags", "+low_delay");
-            if (lib.open2)(ctx, c, std::ptr::null_mut()) < 0 {
-                let mut ctx = ctx;
-                (lib.free_context)(&mut ctx);
-                return Err(format!("não abriu o decodificador {codec}"));
+            let mut ctx = (lib.alloc_context3)(decoder);
+            if ctx.is_null() {
+                return Err(format!("nao alocou o contexto de {codec}"));
             }
-            let fmt = CString::new(formato_saida).unwrap();
-            let bgra = (lib.get_pix_fmt)(fmt.as_ptr());
-            // Modo novo do swscale com threads (SILLI_SWS_THREADS: 0 = automático; "legado" = desliga).
-            let mut sws_novo = std::ptr::null_mut();
-            let mut destino_q = std::ptr::null_mut();
-            let threads = std::env::var("SILLI_SWS_THREADS").unwrap_or_else(|_| "0".into());
-            if let (Some(alloc), Some(_), false) = (lib.sws_alloc, lib.sws_scale_frame, threads == "legado") {
-                sws_novo = alloc();
-                if !sws_novo.is_null() {
-                    let (nome_filtro, _) = filtro_sws();
-                    let s = |k: &str, v: &str| {
-                        let (k, v) = (CString::new(k).unwrap(), CString::new(v).unwrap());
-                        (lib.opt_set)(sws_novo, k.as_ptr(), v.as_ptr(), 0)
-                    };
-                    s("sws_flags", nome_filtro);
-                    s("threads", &threads);
-                    destino_q = (lib.frame_alloc)();
+            configurar(ctx);
+
+            let mut hw_device_ref = std::ptr::null_mut();
+            let mut d3d_device = None;
+            let mut d3d_context = None;
+            let mut candidato = std::ptr::null_mut();
+            let forcar_cpu = std::env::var("SILLI_DECODER_CPU").is_ok_and(|valor| valor == "1");
+            let criado = if forcar_cpu {
+                -1
+            } else {
+                (lib.hw_device_ctx_create)(&mut candidato, 7, std::ptr::null(), std::ptr::null_mut(), 0)
+            };
+            if criado >= 0 && !candidato.is_null() {
+                let mut raw_device = std::ptr::null_mut();
+                let mut raw_context = std::ptr::null_mut();
+                silli_d3d11_device_handles(candidato, &mut raw_device, &mut raw_context);
+                if !raw_device.is_null() && !raw_context.is_null() {
+                    let para_codec = (lib.buffer_ref)(candidato);
+                    if !para_codec.is_null() {
+                        silli_avctx_use_d3d11_decoder(ctx, para_codec);
+                        d3d_device = Some(ID3D11Device::from_raw(raw_device.cast()));
+                        d3d_context = Some(ID3D11DeviceContext::from_raw(raw_context.cast()));
+                        hw_device_ref = candidato;
+                    } else {
+                        drop(ID3D11Device::from_raw(raw_device.cast()));
+                        drop(ID3D11DeviceContext::from_raw(raw_context.cast()));
+                        let mut referencia = candidato;
+                        (lib.buffer_unref)(&mut referencia);
+                    }
+                } else {
+                    if !raw_device.is_null() { drop(ID3D11Device::from_raw(raw_device.cast())); }
+                    if !raw_context.is_null() { drop(ID3D11DeviceContext::from_raw(raw_context.cast())); }
+                    let mut referencia = candidato;
+                    (lib.buffer_unref)(&mut referencia);
+                }
+            } else if !candidato.is_null() {
+                let mut referencia = candidato;
+                (lib.buffer_unref)(&mut referencia);
+            }
+
+            if (lib.open2)(ctx, decoder, std::ptr::null_mut()) < 0 {
+                (lib.free_context)(&mut ctx);
+                if !hw_device_ref.is_null() {
+                    (lib.buffer_unref)(&mut hw_device_ref);
+                    d3d_device = None;
+                    d3d_context = None;
+                    ctx = (lib.alloc_context3)(decoder);
+                    if ctx.is_null() {
+                        return Err(format!("nao reabriu o contexto de {codec} em CPU"));
+                    }
+                    configurar(ctx);
+                    if (lib.open2)(ctx, decoder, std::ptr::null_mut()) < 0 {
+                        (lib.free_context)(&mut ctx);
+                        return Err(format!("nao abriu o decodificador {codec} em CPU"));
+                    }
+                } else {
+                    return Err(format!("nao abriu o decodificador {codec}"));
                 }
             }
+
+            let mut pkt = (lib.packet_alloc)();
+            let mut quadro = (lib.frame_alloc)();
+            if pkt.is_null() || quadro.is_null() {
+                (lib.packet_free)(&mut pkt);
+                (lib.frame_free)(&mut quadro);
+                (lib.free_context)(&mut ctx);
+                if !hw_device_ref.is_null() { (lib.buffer_unref)(&mut hw_device_ref); }
+                return Err("nao alocou os quadros do decodificador".into());
+            }
             Ok(Self {
-                lib,
-                ctx,
-                pkt: (lib.packet_alloc)(),
-                quadro: (lib.frame_alloc)(),
-                sws: std::ptr::null_mut(),
-                sws_novo,
-                destino_q,
-                bgra,
-                buf: Vec::new(),
-                origem: (0, 0),
+                lib, ctx, pkt, quadro, sws: std::ptr::null_mut(),
+                nv12_pix_fmt: nv12, d3d11_pix_fmt,
+                hw_device_ref, d3d_device, d3d_context, staging: None, staging_size: (0, 0),
+                buf: Vec::new(), origem: (0, 0),
             })
         }
     }
 
-    /// Decodifica um quadro (Annex B inteiro). Se `converter`, escreve a imagem (4 bytes/pixel) em
-    /// `destino`, que precisa ter exatamente `lw*lh*4` bytes — escala e cor numa passada só.
+    pub fn usa_d3d11_va(&self) -> bool {
+        !self.hw_device_ref.is_null()
+    }
+
+    /// Decodifica um quadro Annex B. Se `converter`, escreve NV12 em `destino`.
+    fn staging_para(&mut self, width: usize, height: usize) -> Result<(), String> {
+        if self.staging.is_some() && self.staging_size == (width, height) { return Ok(()); }
+        let device = self.d3d_device.as_ref().ok_or("device D3D11 ausente")?;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width as u32,
+            Height: height as u32,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            MiscFlags: 0,
+        };
+        let mut staging = None;
+        unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)).map_err(|e| e.to_string())?; }
+        self.staging = Some(staging.ok_or("D3D11 nao criou staging NV12")?);
+        self.staging_size = (width, height);
+        Ok(())
+    }
+
+    fn copia_nv12_d3d11(&mut self, width: usize, height: usize, destino: &mut [u8]) -> Result<(), String> {
+        if width % 2 != 0 || height % 2 != 0 || destino.len() != width * height * 3 / 2 {
+            return Err("dimensoes ou tamanho NV12 invalidos".into());
+        }
+        self.staging_para(width, height)?;
+        let context = self.d3d_context.as_ref().ok_or("contexto D3D11 ausente")?;
+        let staging = self.staging.as_ref().ok_or("staging D3D11 ausente")?;
+        let r = unsafe {
+            silli_d3d11_frame_copy_to_staging(context.as_raw() as *mut c_void, self.quadro, staging.as_raw() as *mut c_void, 0, 0, width as c_int, height as c_int)
+        };
+        if r < 0 { return Err("textura D3D11 do decoder nao e NV12 compativel".into()); }
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| e.to_string())?;
+            let resultado = (|| {
+                let pitch = mapped.RowPitch as usize;
+                if mapped.pData.is_null() || pitch < width { return Err("mapa D3D11 NV12 invalido".to_string()); }
+                let src = mapped.pData as *const u8;
+                let (y_plane, uv_plane) = destino.split_at_mut(width * height);
+                for y in 0..height {
+                    let row = std::slice::from_raw_parts(src.add(y * pitch), width);
+                    y_plane[y * width..(y + 1) * width].copy_from_slice(row);
+                }
+                let uv_base = src.add(pitch * height);
+                for y in 0..height / 2 {
+                    let row = std::slice::from_raw_parts(uv_base.add(y * pitch), width);
+                    uv_plane[y * width..(y + 1) * width].copy_from_slice(row);
+                }
+                Ok(())
+            })();
+            context.Unmap(staging, 0);
+            resultado
+        }
+    }
+
+    fn amostra_luma_d3d11(&mut self, x: usize, y: usize, amostras: &mut [u8; 32]) -> Result<(), String> {
+        self.staging_para(128, 64)?;
+        let context = self.d3d_context.as_ref().ok_or("contexto D3D11 ausente")?;
+        let staging = self.staging.as_ref().ok_or("staging D3D11 ausente")?;
+        let r = unsafe {
+            silli_d3d11_frame_copy_to_staging(
+                context.as_raw() as *mut c_void,
+                self.quadro,
+                staging.as_raw() as *mut c_void,
+                x as c_int,
+                y as c_int,
+                128,
+                64,
+            )
+        };
+        if r < 0 { return Err("textura D3D11 nao contem a regiao NV12 do codigo".into()); }
+        unsafe {
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| e.to_string())?;
+            let resultado = (|| {
+                let pitch = mapped.RowPitch as usize;
+                if mapped.pData.is_null() || pitch < 128 { return Err("mapa D3D11 NV12 invalido".to_string()); }
+                let src = mapped.pData as *const u8;
+                for (i, amostra) in amostras.iter_mut().enumerate() {
+                    let sx = (i % 8) * 16 + 8;
+                    let sy = (i / 8) * 16 + 8;
+                    *amostra = *src.add(sy * pitch + sx);
+                }
+                Ok(())
+            })();
+            context.Unmap(staging, 0);
+            resultado
+        }
+    }
+
+    /// Lê só os 32 pixels de luma do marcador, sem converter ou copiar o quadro inteiro.
+    pub fn alimenta_luma(&mut self, dados: &[u8], x: usize, y: usize, amostras: &mut [u8; 32]) -> Saida {
+        unsafe {
+            self.buf.clear();
+            self.buf.extend_from_slice(dados);
+            self.buf.resize(dados.len() + PADDING, 0);
+            let p = self.pkt as *mut AVPacketInicio;
+            (*p).data = self.buf.as_mut_ptr();
+            (*p).size = dados.len() as c_int;
+            let r = (self.lib.send_packet)(self.ctx, self.pkt);
+            (*p).data = std::ptr::null_mut();
+            (*p).size = 0;
+            if r < 0 && r != EAGAIN { return Saida::Nada; }
+            let mut saida = Saida::Nada;
+            loop {
+                if (self.lib.receive_frame)(self.ctx, self.quadro) < 0 { break; }
+                let f = &*(self.quadro as *const AVFrameInicio);
+                self.origem = (f.width as usize, f.height as usize);
+                let resultado = if f.format == self.d3d11_pix_fmt {
+                    self.amostra_luma_d3d11(x, y, amostras)
+                } else if f.width as usize >= x + 128 && f.height as usize >= y + 64 && !f.data[0].is_null() {
+                    for (i, amostra) in amostras.iter_mut().enumerate() {
+                        let sx = x + (i % 8) * 16 + 8;
+                        let sy = y + (i / 8) * 16 + 8;
+                        *amostra = *f.data[0].offset(sy as isize * f.linesize[0] as isize + sx as isize);
+                    }
+                    Ok(())
+                } else {
+                    Err("quadro decodificado nao contem plano Y suficiente".into())
+                };
+                if resultado.is_ok() { saida = Saida::Imagem; }
+                (self.lib.frame_unref)(self.quadro);
+            }
+            saida
+        }
+    }
+
     pub fn alimenta(&mut self, dados: &[u8], converter: bool, destino: &mut [u8], lw: usize, lh: usize) -> Saida {
         unsafe {
             self.buf.clear();
@@ -310,31 +489,12 @@ impl<'a> Decodificador<'a> {
                 }
                 let f = &*(self.quadro as *const AVFrameInicio);
                 self.origem = (f.width as usize, f.height as usize);
-                let cabe = destino.len() == lw * lh * 4;
-                if converter && cabe && lw > 0 && lh > 0 && !self.sws_novo.is_null() {
-                    // Modo novo: o quadro de destino aponta direto pro nosso buffer (nada de cópia extra).
-                    let d = &mut *(self.destino_q as *mut AVFrameInicio);
-                    d.data = [std::ptr::null_mut(); 8];
-                    d.linesize = [0; 8];
-                    d.data[0] = destino.as_mut_ptr() as *mut u8;
-                    d.linesize[0] = (lw * 4) as c_int;
-                    d.width = lw as c_int;
-                    d.height = lh as c_int;
-                    d.format = self.bgra;
-                    let meu = destino.as_mut_ptr() as *mut u8;
-                    if (self.lib.sws_scale_frame.unwrap())(self.sws_novo, self.destino_q, self.quadro) >= 0 {
-                        let d = &*(self.destino_q as *const AVFrameInicio);
-                        if d.data[0] != meu && !d.data[0].is_null() {
-                            // O swscale preferiu o buffer dele: copia linha a linha pro nosso.
-                            let dst = std::slice::from_raw_parts_mut(meu, lw * lh * 4);
-                            for y in 0..lh {
-                                let src = std::slice::from_raw_parts(d.data[0].add(y * d.linesize[0] as usize), lw * 4);
-                                dst[y * lw * 4..(y + 1) * lw * 4].copy_from_slice(src);
-                            }
-                        }
-                        saida = Saida::Imagem;
+                let cabe = destino.len() == lw * lh * 3 / 2;
+                if converter && cabe && lw > 0 && lh > 0 && f.format == self.d3d11_pix_fmt {
+                    match self.copia_nv12_d3d11(lw, lh, destino) {
+                        Ok(()) => saida = Saida::Imagem,
+                        Err(e) => eprintln!("D3D11 NV12 readback: {e}"),
                     }
-                    (self.lib.frame_unref)(self.destino_q);
                 } else if converter && cabe && lw > 0 && lh > 0 {
                     let (_, flags) = filtro_sws();
                     self.sws = (self.lib.sws_get_cached)(
@@ -344,17 +504,17 @@ impl<'a> Decodificador<'a> {
                         f.format,
                         lw as c_int,
                         lh as c_int,
-                        self.bgra,
+                        self.nv12_pix_fmt,
                         flags,
                         std::ptr::null_mut(),
                         std::ptr::null_mut(),
                         std::ptr::null(),
                     );
                     if !self.sws.is_null() {
-                        let dst = [destino.as_mut_ptr() as *mut u8, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()];
-                        let passo = [(lw * 4) as c_int, 0, 0, 0];
-                        (self.lib.sws_scale)(self.sws, f.data.as_ptr() as *const *const u8, f.linesize.as_ptr(), 0, f.height, dst.as_ptr(), passo.as_ptr());
-                        saida = Saida::Imagem;
+                        let base = destino.as_mut_ptr();
+                        let (dst, passo) = ([base, base.add(lw * lh), std::ptr::null_mut(), std::ptr::null_mut()], [lw as c_int, lw as c_int, 0, 0]);
+                        let rows = (self.lib.sws_scale)(self.sws, f.data.as_ptr() as *const *const u8, f.linesize.as_ptr(), 0, f.height, dst.as_ptr(), passo.as_ptr());
+                        if rows == lh as c_int { saida = Saida::Imagem; }
                     }
                 } else if !matches!(saida, Saida::Imagem) {
                     saida = Saida::SoDecodificou;
@@ -372,15 +532,10 @@ impl Drop for Decodificador<'_> {
             if !self.sws.is_null() {
                 (self.lib.sws_free)(self.sws);
             }
-            if !self.sws_novo.is_null() {
-                (self.lib.sws_free)(self.sws_novo);
-            }
-            if !self.destino_q.is_null() {
-                (self.lib.frame_free)(&mut self.destino_q);
-            }
             (self.lib.frame_free)(&mut self.quadro);
             (self.lib.packet_free)(&mut self.pkt);
             (self.lib.free_context)(&mut self.ctx);
+            if !self.hw_device_ref.is_null() { (self.lib.buffer_unref)(&mut self.hw_device_ref); }
         }
     }
 }
@@ -396,6 +551,9 @@ extern "C" {
     fn silli_d3d11_copy_frame(context: *mut c_void, frame: *mut c_void, source: *mut c_void, width: c_int, height: c_int) -> c_int;
     fn silli_avctx_hw_device_ctx(ctx: *mut c_void, device: *mut c_void);
     fn silli_avctx_hw_frames_ctx(ctx: *mut c_void, frames: *mut c_void);
+    fn silli_avctx_use_d3d11_decoder(ctx: *mut c_void, device: *mut c_void);
+    fn silli_d3d11_device_handles(reference: *mut c_void, device: *mut *mut c_void, context: *mut *mut c_void);
+    fn silli_d3d11_frame_copy_to_staging(context: *mut c_void, frame: *const c_void, staging: *mut c_void, source_x: c_int, source_y: c_int, width: c_int, height: c_int) -> c_int;
 }
 
 /// Encoder H.264 carregado da mesma libavcodec das DLLs do decodificador.
