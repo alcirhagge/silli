@@ -19,6 +19,7 @@ mod aperto;
 mod config;
 mod entrada;
 mod instalar;
+mod latencia;
 mod libav;
 mod quadro;
 mod recentes;
@@ -56,6 +57,7 @@ fn main() -> ExitCode {
         None => app(),
         Some("instalar") => instalar::instalar(),
         Some("desinstalar") => instalar::desinstalar(),
+        Some("latencia") => latencia::executa(&args[1..]),
         Some("compartilha") => compartilha(&args[1..]),
         Some("anfitriao") => anfitriao_console(&args[1..]),
         Some("mostra") => quem_ve(&args[1..], None),
@@ -72,6 +74,7 @@ fn main() -> ExitCode {
                  silli                      abre o app (código deste PC + acessar outro)\n  \
                  silli instalar             instala (como Administrador)\n  \
                  silli desinstalar\n  \
+                 silli latencia [--segundos N]  (mede captura, compressão, rede e decodificação)\n  \
                  silli conectar <código> <senha> [--sem-janela]\n  \
                  silli anfitriao | compartilha <ip> | mostra   (testes)"
             );
