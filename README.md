@@ -40,13 +40,14 @@ cargo build --release
 cargo test --release
 ```
 
-O app precisa, ao lado do `silli.exe`: `ffmpeg.exe` (captura/compressão, provisório) e as DLLs
-`avcodec-62`, `avutil-60`, `swresample-6`, `swscale-9` (build *shared* do FFmpeg 8.1). Em
-desenvolvimento ficam em `ferramentas/` (fora do git).
-
+A captura usa DXGI Desktop Duplication e a compressão usa a libavcodec carregada pelo app. Ao lado do
+`silli.exe` ficam as DLLs `avcodec-62`, `avutil-60`, `swresample-6` e `swscale-9` (build *shared* do
+FFmpeg 8.1). Em desenvolvimento elas ficam em `ferramentas/ffmpeg-shared/bin` (fora do git). A ponte
+C para os campos públicos das structs FFmpeg é compilada com `cc` e os cabeçalhos em
+`ferramentas/ffmpeg-shared/include`.
 ## Instalar num PC
 
-PowerShell **como Administrador**, na pasta com o `silli.exe`, o `ffmpeg.exe` e as DLLs:
+PowerShell **como Administrador**, na pasta com o `silli.exe` e as DLLs:
 
 ```
 .\silli.exe instalar

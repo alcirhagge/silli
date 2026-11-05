@@ -18,7 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, InvalidateRect, PAINTSTRUCT, BLACK_BRUSH, WHITE_BRUSH};
+use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, FillRect, GetStockObject, InvalidateRect, UpdateWindow, PAINTSTRUCT, BLACK_BRUSH, WHITE_BRUSH};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -78,6 +78,7 @@ unsafe extern "system" fn procedimento(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
     match msg {
         WM_TIMER => {
             let _ = InvalidateRect(Some(hwnd), None, false);
+            let _ = UpdateWindow(hwnd);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -161,7 +162,7 @@ impl Drop for Sobreposicao {
     }
 }
 
-fn thread_receptor(sock: UdpSocket, parar: Arc<AtomicBool>, amostras: Arc<Mutex<Vec<u64>>>, quadros: Arc<AtomicU64>) -> io::Result<()> {
+fn thread_receptor(sock: UdpSocket, parar: Arc<AtomicBool>, amostras: Arc<Mutex<Vec<u64>>>, quadros: Arc<AtomicU64>, custo_decode: Arc<Mutex<Vec<u64>>>) -> io::Result<()> {
     let lib = Libav::carrega().map_err(io::Error::other)?;
     let mut rx = Receptor::new(sock);
     let mut dec: Option<(Decodificador<'_>, crate::rtp::Codec)> = None;
@@ -177,7 +178,10 @@ fn thread_receptor(sock: UdpSocket, parar: Arc<AtomicBool>, amostras: Arc<Mutex<
             let (d, _) = dec.as_mut().unwrap();
             let (w, h) = (cab.largura as usize, cab.altura as usize);
             rgba.resize(w * h * 4, 0);
-            if matches!(d.alimenta(dados, true, &mut rgba, w, h), Saida::Imagem) {
+            let inicio_decode = std::time::Instant::now();
+            let saida = d.alimenta(dados, true, &mut rgba, w, h);
+            custo_decode.lock().unwrap().push(inicio_decode.elapsed().as_micros() as u64);
+            if matches!(saida, Saida::Imagem) {
                 quadros.fetch_add(1, Ordering::Relaxed);
                 if let Some(t) = decodifica(&rgba, w, h) {
                     let agora = qpc_tempo();
@@ -203,6 +207,17 @@ pub fn executa(args: &[String]) -> io::Result<()> {
     let segundos: f64 = crate::util::num(args, "--segundos", 15.0)?;
     let segundos = segundos.clamp(5.0, 120.0);
     let monitor = crate::util::num(args, "--monitor", 0u32)?;
+    let mut cfg = CfgCaptura::default();
+    if let Some(nome) = crate::util::opcao(args, "--encoder") {
+        cfg.encoders = match nome {
+            "amf" => vec!["amf"],
+            "nvenc" => vec!["nvenc"],
+            "qsv" => vec!["qsv"],
+            "mf" => vec!["mf"],
+            "x264" => vec!["x264"],
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "--encoder aceita amf, nvenc, qsv, mf ou x264")),
+        };
+    }
     let ret = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other(format!("monitor {monitor} indisponível")))?;
     let _sobreposicao = Sobreposicao::nova(ret.x + 32, ret.y + 32)?;
 
@@ -211,10 +226,12 @@ pub fn executa(args: &[String]) -> io::Result<()> {
     let parar = Arc::new(AtomicBool::new(false));
     let amostras = Arc::new(Mutex::new(Vec::new()));
     let quadros = Arc::new(AtomicU64::new(0));
+    let custo_decode = Arc::new(Mutex::new(Vec::new()));
     let p = parar.clone();
     let a = amostras.clone();
     let q = quadros.clone();
-    let receptor = thread::Builder::new().name("silli-latencia-decodifica".into()).spawn(move || thread_receptor(sock_rx, p, a, q)).map_err(io::Error::other)?;
+    let d = custo_decode.clone();
+    let receptor = thread::Builder::new().name("silli-latencia-decodifica".into()).spawn(move || thread_receptor(sock_rx, p, a, q, d)).map_err(io::Error::other)?;
 
     let execucao = (|| {
         let sock_tx = abre(SocketAddr::from(([0, 0, 0, 0], 0)), 4 << 20, 256 << 10)?;
@@ -222,7 +239,7 @@ pub fn executa(args: &[String]) -> io::Result<()> {
         println!("Medindo por {segundos:.0} s em 127.0.0.1; o quadrado de 128×64 px não ativa nem toma foco.");
         println!("Amostras válidas dependem de o código sobreviver ao encoder.");
         thread::Builder::new().name("silli-latencia-captura".into()).spawn(move || {
-            anfitriao::sessao(em, CfgCaptura::default(), monitor, segundos, &AtomicBool::new(false))
+            anfitriao::sessao(em, cfg, monitor, segundos, &AtomicBool::new(false))
         }).map_err(io::Error::other)?.join().map_err(|_| io::Error::other("thread de captura falhou"))?
     })();
     parar.store(true, Ordering::Relaxed);
@@ -234,6 +251,10 @@ pub fn executa(args: &[String]) -> io::Result<()> {
     let p50 = percentil_us(&s, 0.50) as f64 / 1000.0;
     let p95 = percentil_us(&s, 0.95) as f64 / 1000.0;
     println!("Latência captura→compressão→loopback→decodificação: p50 {p50:.1} ms · p95 {p95:.1} ms · {} amostras válidas / {} quadros", s.len(), quadros.load(Ordering::Relaxed));
+    let dec = custo_decode.lock().unwrap();
+    let dec_p50 = percentil_us(&dec, 0.50) as f64 / 1000.0;
+    let dec_p95 = percentil_us(&dec, 0.95) as f64 / 1000.0;
+    println!("  decodificação + conversão atual: p50 {dec_p50:.1} ms · p95 {dec_p95:.1} ms");
     if s.is_empty() {
         return Err(io::Error::other("nenhum código de barras válido foi decodificado"));
     }

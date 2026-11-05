@@ -8,7 +8,8 @@
 //!   silli conectar <código> <senha> [--sem-janela]
 //!   silli anfitriao                         só o lado acessado, no console
 //!   silli compartilha <ip> [--monitor 0] [--mbps 20] [--fps 60] [--codec h264|hevc] [--fatias 6]
-//!                          [--encoder auto|amf|nvenc|x264] [--segundos N] [--so-mudancas]   (direto, sem senha)
+//!                          [--encoder auto|amf|nvenc|qsv|mf|x264] [--segundos N]   (direto, sem senha)
+//!   silli latencia [--segundos N] [--encoder auto|amf|nvenc|qsv|mf|x264]
 //!   silli mostra [--porta 47800] [--sem-janela]                                             (direto, sem senha)
 //!
 //! Na sessão: Ctrl+Alt+Enter = tela cheia · Ctrl+Alt+M = próximo monitor. Com a janela em foco,
@@ -16,6 +17,7 @@
 
 mod anfitriao;
 mod aperto;
+mod captura_dxgi;
 mod config;
 mod entrada;
 mod instalar;
@@ -94,16 +96,15 @@ fn main() -> ExitCode {
 fn compartilha(args: &[String]) -> io::Result<()> {
     let alvo_txt = args.first().filter(|a| !a.starts_with("--")).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "faltou o IP de quem vai ver"))?;
     let alvo = resolve(alvo_txt, PORTA).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "IP inválido"))?;
-    let mut cfg = CfgCaptura { fps: num(args, "--fps", 60)?, mbps: num(args, "--mbps", 20.0)?, fatias: num(args, "--fatias", 6)?, so_mudancas: args.iter().any(|a| a == "--so-mudancas"), ..Default::default() };
-    if let Some(p) = opcao(args, "--ffmpeg") {
-        cfg.ffmpeg = p.into();
-    }
+    let mut cfg = CfgCaptura { fps: num(args, "--fps", 60)?, mbps: num(args, "--mbps", 20.0)?, fatias: num(args, "--fatias", 6)?, ..Default::default() };
     if opcao(args, "--codec") == Some("hevc") {
         cfg.codec = Codec::Hevc;
     }
     cfg.encoders = match opcao(args, "--encoder").unwrap_or("auto") {
         "amf" => vec!["amf"],
         "nvenc" => vec!["nvenc"],
+        "qsv" => vec!["qsv"],
+        "mf" => vec!["mf"],
         "x264" => vec!["x264"],
         _ => cfg.encoders,
     };

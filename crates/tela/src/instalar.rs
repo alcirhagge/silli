@@ -1,5 +1,5 @@
 //! `silli instalar` (PowerShell como Administrador):
-//!   1. copia silli.exe + ffmpeg.exe + DLLs pra C:\Program Files\Silli
+//!   1. copia silli.exe + DLLs pra C:\Program Files\Silli
 //!   2. tarefa agendada "Silli": abre no logon, com privilégio alto (sem UAC) — assim o Silli consegue
 //!      controlar janelas de administrador
 //!   3. regra de firewall pro silli.exe (receber conexão quando este PC é quem vê)
@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const ARQUIVOS: &[&str] = &["ffmpeg.exe", "avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"];
+const ARQUIVOS: &[&str] = &["avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"];
 
 fn destino() -> PathBuf {
     let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));

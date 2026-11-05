@@ -24,12 +24,14 @@ impl Codec {
     }
 }
 
+#[cfg(test)]
 pub struct Rtp<'a> {
     pub marcador: bool,
     pub seq: u16,
     pub carga: &'a [u8],
 }
 
+#[cfg(test)]
 pub fn le_rtp(b: &[u8]) -> Option<Rtp<'_>> {
     if b.len() < 12 || b[0] >> 6 != 2 {
         return None;
@@ -53,8 +55,10 @@ pub fn le_rtp(b: &[u8]) -> Option<Rtp<'_>> {
     Some(Rtp { marcador: b[1] & 0x80 != 0, seq: u16::from_be_bytes([b[2], b[3]]), carga: &b[ini..fim] })
 }
 
+#[cfg(test)]
 const INICIO: [u8; 4] = [0, 0, 0, 1];
 
+#[cfg(test)]
 pub struct Desempacotador {
     codec: Codec,
     quadro: Vec<u8>,
@@ -64,6 +68,7 @@ pub struct Desempacotador {
     pub buracos: u64,
 }
 
+#[cfg(test)]
 impl Desempacotador {
     pub fn new(codec: Codec) -> Self {
         Self { codec, quadro: Vec::with_capacity(1 << 20), chave: false, ultimo_seq: None, buracos: 0 }

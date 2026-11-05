@@ -6,150 +6,76 @@ use crate::config::Config;
 use crate::registro;
 use crate::entrada::{le_entrada, pacote_ack, CanalRecebe, Ev, CMD_DESCONECTAR, CMD_MONITOR};
 use crate::quadro::{embala, CabQuadro};
-use crate::rtp::{Codec, Desempacotador};
-use crate::util::{abre, candidato_local, ms, resolve, vigia_stderr, Filho};
+use crate::rtp::Codec;
+use crate::util::{abre, candidato_local, ms, resolve};
+use crate::captura_dxgi::{self, Capturador, QuadroCapturado};
+use crate::libav::{Codificador, Libav};
 use crate::win;
 use silli_ponto::{Msg, EM_USO, OK};
 use silli_transporte::emissor::{ConfigEmissor, Emissor};
 use silli_transporte::relogio::{agora_us, percentil};
 use std::collections::{HashSet, VecDeque};
-use std::io::{self, ErrorKind};
+use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// QP máximo (quanto o encoder pode "borrar"): 20 no quadro-chave, 24 nos outros. Desktop é texto:
-/// melhor estourar a taxa por um instante do que entregar letra borrada. Tela parada continua barata.
-const QP_MAX_I: u32 = 20;
-const QP_MAX_P: u32 = 24;
-
 #[derive(Clone)]
 pub struct CfgCaptura {
-    pub ffmpeg: PathBuf,
     pub fps: u32,
     pub mbps: f64,
-    /// Padrão 6 fatias em H.264: medido do lado que decodifica, 3,0 ms (p95 5,1) contra 9,6 (p95 25–29)
-    /// do HEVC — o decodificador HEVC não paraleliza fatias; o H.264 sim, sem segurar quadro.
     pub fatias: u32,
-    /// Padrão: quadros constantes mesmo com a tela parada (repetido comprime pra quase nada).
-    pub so_mudancas: bool,
     pub codec: Codec,
     pub encoders: Vec<&'static str>,
 }
 
 impl Default for CfgCaptura {
     fn default() -> Self {
-        Self {
-            ffmpeg: crate::util::acha_arquivo("ffmpeg.exe").unwrap_or_else(|| PathBuf::from("ffmpeg")),
-            fps: 60,
-            mbps: 20.0,
-            fatias: 6,
-            so_mudancas: false,
-            codec: Codec::H264,
-            encoders: vec!["amf", "nvenc", "x264"],
-        }
+        Self { fps: 60, mbps: 20.0, fatias: 6, codec: Codec::H264, encoders: vec!["amf", "nvenc", "qsv", "mf", "x264"] }
     }
 }
 
-fn args_encoder(enc: &str, codec: Codec, mbps: f64, fatias: u32) -> Vec<String> {
-    let b = format!("{}k", (mbps * 1000.0) as u32);
-    let pico = format!("{}k", (mbps * 2000.0) as u32);
-    let buf = format!("{}k", (mbps * 1000.0 / 4.0).max(500.0) as u32); // ~250 ms de buffer
-    let nome = |h: &str, hv: &str| if codec == Codec::Hevc { hv.to_string() } else { h.to_string() };
-    let mut v: Vec<String> = match enc {
-        "amf" => vec![
-            "-c:v".into(), nome("h264_amf", "hevc_amf"),
-            "-usage".into(), "ultralowlatency".into(),
-            "-quality".into(), "balanced".into(),
-            "-header_insertion_mode".into(), "idr".into(),
-            // padrão do AMF é async_depth 16: até 16 quadros presos dentro da placa
-            "-async_depth".into(), "1".into(),
-            "-latency".into(), "1".into(),
-            "-rc".into(), "vbr_latency".into(),
-            "-max_qp_i".into(), QP_MAX_I.to_string(), "-max_qp_p".into(), QP_MAX_P.to_string(),
-            "-b:v".into(), b, "-maxrate".into(), pico, "-bufsize".into(), buf,
-        ],
-        "nvenc" => vec![
-            "-c:v".into(), nome("h264_nvenc", "hevc_nvenc"),
-            "-preset".into(), "p2".into(), "-tune".into(), "ull".into(),
-            "-rc".into(), "vbr".into(), "-delay".into(), "0".into(), "-zerolatency".into(), "1".into(),
-            "-qmax".into(), QP_MAX_P.to_string(),
-            "-b:v".into(), b, "-maxrate".into(), pico, "-bufsize".into(), buf,
-        ],
-        // Sem placa: x264 na CPU (só H.264). A imagem precisa descer da GPU.
-        _ => vec![
-            "-vf".into(), "hwdownload,format=bgra".into(),
-            "-c:v".into(), "libx264".into(), "-preset".into(), "ultrafast".into(), "-tune".into(), "zerolatency".into(),
-            "-pix_fmt".into(), "yuv420p".into(), "-qmax".into(), QP_MAX_P.to_string(),
-            "-b:v".into(), b, "-maxrate".into(), pico, "-bufsize".into(), buf,
-        ],
-    };
-    // Sem quadros B; quadro-chave a cada 120 quadros (~2 s a 60 qps), pra se recuperar de perda.
-    v.extend(["-bf", "0", "-g", "120"].map(String::from));
-    if fatias > 1 {
-        v.extend(["-slices".to_string(), fatias.to_string()]);
-    }
-    v
-}
-
-struct Captura {
-    filho: Filho,
-    enc: &'static str,
-    codec: Codec,
-    /// Primeiro pacote RTP (consumido no teste do encoder; traz os parâmetros do vídeo).
-    primeiro: Vec<u8>,
-    dims: Arc<(AtomicU32, AtomicU32)>,
-}
-
-/// Sobe o ffmpeg capturando `monitor`, tentando os encoders em ordem até um produzir imagem.
-fn inicia_captura(cfg: &CfgCaptura, monitor: u32, rtp_sock: &UdpSocket, em: &mut Emissor, avisa: bool) -> io::Result<Captura> {
-    let porta_rtp = rtp_sock.local_addr()?.port();
-    let mut buf = vec![0u8; 65536];
-    for &enc in &cfg.encoders {
-        let codec = if enc == "x264" { Codec::H264 } else { cfg.codec };
-        // draw_mouse=0: o cursor aparece do lado de quem vê, desenhado lá (instantâneo).
-        let captura = format!("ddagrab=output_idx={monitor}:framerate={}:draw_mouse=0:dup_frames={}", cfg.fps, if cfg.so_mudancas { 0 } else { 1 });
-        let mut cmd = Command::new(&cfg.ffmpeg);
-        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "level+info"])
-            .args(["-f", "lavfi", "-i", &captura])
-            .args(args_encoder(enc, codec, cfg.mbps, cfg.fatias))
-            .args(["-fps_mode", "passthrough", "-bsf:v", "dump_extra=freq=keyframe"])
-            .args(["-f", "rtp", "-payload_type", "96", &format!("rtp://127.0.0.1:{porta_rtp}?pkt_size=1300")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-        // Sem janela de console pro ffmpeg (o app roda sem console).
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
-        let mut filho = cmd
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("não consegui rodar {} ({e}) — o ffmpeg.exe está ao lado do silli.exe?", cfg.ffmpeg.display())))?;
-        let dims = Arc::new((AtomicU32::new(0), AtomicU32::new(0)));
-        vigia_stderr(&mut filho, "ffmpeg", Some(dims.clone()));
-        let mut filho = Filho(filho);
-        let t0 = agora_us();
-        while agora_us() - t0 < 4_000_000 {
-            if let Ok((n, _)) = rtp_sock.recv_from(&mut buf) {
-                return Ok(Captura { filho, enc, codec, primeiro: buf[..n].to_vec(), dims });
-            }
-            if let Ok(Some(st)) = filho.0.try_wait() {
-                if avisa {
-                    eprintln!("  encoder {enc} não rolou (ffmpeg saiu: {st})");
+fn inicia_video<'a>(lib: &'a Libav, cfg: &CfgCaptura, monitor: u32) -> io::Result<(Capturador, Codificador<'a>, QuadroCapturado, Vec<u8>, bool)> {
+    let mut cap = Capturador::novo(monitor).map_err(|e| io::Error::other(format!("DXGI Desktop Duplication: {e}")))?;
+    let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other(format!("monitor {monitor} indisponível")))?;
+    let (w, h) = (r.w as usize, r.h as usize);
+    for &nome in &cfg.encoders {
+        let fps = if nome == "x264" { cfg.fps.min(30) } else { cfg.fps };
+        let device = cap.device();
+        let contexto = cap.contexto();
+        let d3d11 = matches!(nome, "amf" | "nvenc").then_some((&device, &contexto));
+        let mut enc = match Codificador::novo(lib, cfg.codec, nome, w, h, fps, cfg.mbps, cfg.fatias, d3d11) {
+            Ok(e) => e,
+            Err(e) => { eprintln!("  encoder {nome}: {e}"); continue; }
+        };
+        let inicio = Instant::now();
+        while inicio.elapsed() < Duration::from_secs(3) {
+            if enc.gpu_d3d11 {
+                match cap.proximo_com(50, |textura, pts| enc.codifica_gpu(textura, pts, true).map_err(io::Error::other)) {
+                    Ok(Some((pacote, chave))) if !pacote.is_empty() => {
+                        let primeiro = QuadroCapturado { bgra: Vec::new(), pts: captura_dxgi::qpc_100us() };
+                        return Ok((cap, enc, primeiro, pacote, chave));
+                    }
+                    Ok(Some(_)) => eprintln!("  encoder {nome}: nenhum pacote para o primeiro quadro"),
+                    Ok(None) => {}
+                    Err(e) => { eprintln!("  encoder {nome}: {e}"); break; }
                 }
-                break;
+            } else {
+                match cap.proximo(50)? {
+                    Some(primeiro) => match enc.codifica(&primeiro.bgra, primeiro.pts, true) {
+                        Ok((pacote, chave)) if !pacote.is_empty() => return Ok((cap, enc, primeiro, pacote, chave)),
+                        Ok(_) => eprintln!("  encoder {nome}: nenhum pacote para o primeiro quadro"),
+                        Err(e) => { eprintln!("  encoder {nome}: {e}"); break; }
+                    },
+                    None => {}
+                }
             }
-            em.bombeia()?;
-            std::thread::sleep(Duration::from_millis(2));
         }
+        eprintln!("  encoder {nome}: captura inicial excedeu 3 s");
     }
-    Err(io::Error::other("nenhum encoder funcionou"))
+    Err(io::Error::other("nenhum encoder H.264 funcionou"))
 }
-
 fn injetor_para(monitor: u32) -> Option<win::Injetor> {
     match win::monitor_da_saida(monitor) {
         Some(r) => {
@@ -168,74 +94,106 @@ pub fn config_emissor(mbps: f64) -> ConfigEmissor {
     ConfigEmissor { inicial_bps: mbps * 1.5e6, min_bps: mbps * 1.2e6, max_bps: mbps * 2.5e6, ritmo: 3.0, perda_sim: 0.0, pular_acima_ms: None }
 }
 
+fn p50_p95_ms(amostras: &mut [u64]) -> String {
+    if amostras.is_empty() { return "n/a".into(); }
+    amostras.sort_unstable();
+    format!("{:.1}/{:.1}", percentil(amostras, 0.5) as f64 / 1000.0, percentil(amostras, 0.95) as f64 / 1000.0)
+}
+
 /// Uma sessão inteira com quem vê. Volta quando quem vê desconecta ou some.
 /// Se a captura cai (UAC, tela de bloqueio, troca de resolução…), tenta de novo a cada 1 s sem
 /// derrubar a sessão: do outro lado a imagem só congela.
-pub fn sessao(mut em: Emissor, mut cfg: CfgCaptura, monitor_inicial: u32, segundos: f64, parar: &AtomicBool) -> io::Result<()> {
+pub fn sessao(mut em: Emissor, cfg: CfgCaptura, monitor_inicial: u32, segundos: f64, parar: &AtomicBool) -> io::Result<()> {
     let monitores = win::conta_monitores().max(1);
     let mut monitor = monitor_inicial.min(monitores - 1);
-    let rtp_sock = abre(SocketAddr::from(([127, 0, 0, 1], 0)), 16 << 20, 64 << 10)?;
-    rtp_sock.set_nonblocking(true)?;
-
-    let mut cap = Some(inicia_captura(&cfg, monitor, &rtp_sock, &mut em, true)?);
-    let c0 = cap.as_ref().unwrap();
-    cfg.encoders = vec![c0.enc]; // nas reconexões e trocas de monitor, direto no que funcionou
+    let lib = Libav::carrega().map_err(io::Error::other)?;
+    let (cap0, mut encoder, primeiro, pacote, chave) = inicia_video(&lib, &cfg, monitor)?;
+    let mut cap = Some(cap0);
+    let ret = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
+    let (mut w, mut h) = (ret.w as u16, ret.h as u16);
     println!(
-        "  captura: {} na {} · {:.0} Mbps (picos até {:.0}) · {} qps · {} fatias · {monitores} monitor(es)",
-        c0.codec.formato_ffmpeg().to_uppercase(),
-        match c0.enc { "amf" => "AMD (AMF)", "nvenc" => "NVIDIA (NVENC)", _ => "CPU (x264)" },
+        "  captura: DXGI · {} na {} · {:.0} Mbps · até {} qps · {} fatias · {monitores} monitor(es)",
+        cfg.codec.formato_ffmpeg().to_uppercase(),
+        match encoder.nome { "amf" => "AMD (AMF)", "nvenc" => "NVIDIA (NVENC)", "qsv" => "Intel (QSV)", "mf" => "Media Foundation", _ => "CPU (x264)" },
         cfg.mbps,
-        cfg.mbps * 2.0,
-        cfg.fps,
+        if encoder.nome == "x264" { cfg.fps.min(30) } else { cfg.fps },
         cfg.fatias
     );
     let mut injetor = injetor_para(monitor);
-    let mut desemp = Desempacotador::new(c0.codec);
-    let _ = desemp.empurra(&c0.primeiro);
-    let (mut w, mut h) = (0u32, 0u32);
-    println!("  {:>4} {:>6} {:>8} {:>7} {:>6} {:>7} {:>6} {:>7}", "t", "qps", "saiu", "fila", "rtt", "perd.", "chave", "entrada");
-
+    let mut ultimo_quadro = primeiro.bgra;
+    let mut ultimo_pts = primeiro.pts;
+    let mut saida_gpu: Option<(i64, Vec<u8>, bool)> = None;
+    let mut ultimo_envio = Instant::now();
+    let mut ultimo_idr = primeiro.pts;
+    let mut quadro_pendente = false;
     let mut canal = CanalRecebe::default();
-    let mut buf = vec![0u8; 65536];
     let inicio = agora_us();
     let mut prox_print = inicio + 1_000_000;
     let mut prox_tentativa = 0u64;
     let (mut seg_q, mut seg_chave, mut seg_ev, mut bytes_antes) = (0u32, 0u32, 0u32, 0u64);
+    let mut idade_captura_us = Vec::new();
+    let mut custo_captura_us = Vec::new();
+    let mut custo_encoder_us = Vec::new();
+    let primeiro_cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+    em.envia_quadro(&embala(primeiro_cab, &pacote), agora_us());
+    seg_q += 1;
+    seg_chave += chave as u32;
+    println!("  {:>4} {:>6} {:>8} {:>7} {:>6} {:>7} {:>6} {:>7}", "t", "qps", "saiu", "fila", "rtt", "perd.", "chave", "entrada");
 
     loop {
-        let mut chegou = false;
-        if let Some(c) = &cap {
-            loop {
-                match rtp_sock.recv_from(&mut buf) {
-                    Ok((n, _)) => {
-                        chegou = true;
-                        if let Some((q, chave)) = desemp.empurra(&buf[..n]) {
-                            // Sem resolução o outro lado não abre o decodificador: espera o ffmpeg dizer.
-                            let t_espera = agora_us();
-                            while w == 0 && agora_us() - t_espera < 2_000_000 {
-                                (w, h) = (c.dims.0.load(Ordering::Relaxed), c.dims.1.load(Ordering::Relaxed));
-                                if w == 0 {
-                                    std::thread::sleep(Duration::from_millis(5));
-                                }
-                            }
-                            if w == 0 {
-                                continue;
-                            }
-                            let cab = CabQuadro { codec: c.codec, chave, largura: w as u16, altura: h as u16, monitor: monitor as u8, monitores: monitores as u8 };
-                            em.envia_quadro(&embala(cab, &q), agora_us());
-                            seg_q += 1;
-                            seg_chave += chave as u32;
+        let mut recebeu = false;
+        if let Some(c) = cap.as_mut() {
+            if encoder.gpu_d3d11 {
+                let intervalo = Duration::from_secs_f64(1.0 / cfg.fps.max(1) as f64);
+                if Instant::now().duration_since(ultimo_envio) >= intervalo {
+                    let inicio_captura = Instant::now();
+                    match c.proximo_com(1, |textura, pts| {
+                        let idr = pts.saturating_sub(ultimo_idr) >= 20_000;
+                        let inicio_encoder = Instant::now();
+                        let r = encoder.codifica_gpu(textura, pts, idr);
+                        custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
+                        r.map(|(dados, chave)| (pts, dados, chave)).map_err(io::Error::other)
+                    }) {
+                        Ok(Some((pts, dados, chave))) => {
+                            custo_captura_us.push(inicio_captura.elapsed().as_micros() as u64);
+                            idade_captura_us.push(captura_dxgi::qpc_100us().saturating_sub(pts).max(0) as u64 * 100);
+                            saida_gpu = Some((pts, dados, chave));
+                            recebeu = true;
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            eprintln!("  captura/encoder D3D11 interrompido ({e}) — congelando a imagem e tentando de novo");
+                            cap = None;
+                            prox_tentativa = agora_us() + 1_000_000;
                         }
                     }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == ErrorKind::ConnectionReset => continue,
-                    Err(e) => return Err(e),
+                } else if let Err(e) = c.proximo_com(1, |_textura, _pts| Ok(())) {
+                    eprintln!("  captura DXGI interrompida ({e}) — congelando a imagem e tentando de novo");
+                    cap = None;
+                    prox_tentativa = agora_us() + 1_000_000;
+                }
+            } else {
+                let inicio_captura = Instant::now();
+                match c.proximo(1) {
+                    Ok(Some(q)) => {
+                        custo_captura_us.push(inicio_captura.elapsed().as_micros() as u64);
+                        idade_captura_us.push(captura_dxgi::qpc_100us().saturating_sub(q.pts).max(0) as u64 * 100);
+                        ultimo_quadro = q.bgra;
+                        ultimo_pts = q.pts;
+                        quadro_pendente = true;
+                        recebeu = true;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        eprintln!("  captura DXGI interrompida ({e}) — congelando a imagem e tentando de novo");
+                        cap = None;
+                        prox_tentativa = agora_us() + 1_000_000;
+                    }
                 }
             }
         }
         em.bombeia()?;
 
-        // Mouse/teclado/comandos de quem vê: aplica em ordem e confirma.
         let mut troca: Option<u32> = None;
         while let Some(b) = em.outros.pop_front() {
             if let Some((s, evs)) = le_entrada(&b) {
@@ -251,7 +209,7 @@ pub fn sessao(mut em: Emissor, mut cfg: CfgCaptura, monitor_inicial: u32, segund
                         Ev::Controle { .. } => {}
                         e => {
                             if let Some(inj) = &injetor {
-                                inj.aplica(e, w as u16, h as u16);
+                                inj.aplica(e, w, h);
                                 seg_ev += 1;
                             }
                         }
@@ -260,48 +218,121 @@ pub fn sessao(mut em: Emissor, mut cfg: CfgCaptura, monitor_inicial: u32, segund
                 em.envia_cru(&pacote_ack(ack));
             }
         }
+
         if let Some(novo) = troca.filter(|&m| m < monitores && m != monitor) {
-            cap = None; // mata o ffmpeg do monitor antigo
-            while rtp_sock.recv_from(&mut buf).is_ok() {}
             monitor = novo;
-            println!("  trocando pro monitor {}…", monitor + 1);
+            let (nova_cap, novo_encoder, primeiro, pacote, chave) = inicia_video(&lib, &cfg, monitor)?;
+            cap = Some(nova_cap);
+            encoder = novo_encoder;
+            (w, h) = {
+                let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
+                (r.w as u16, r.h as u16)
+            };
+            ultimo_quadro = primeiro.bgra;
+            ultimo_pts = primeiro.pts;
+            ultimo_envio = Instant::now();
+            ultimo_idr = primeiro.pts;
+            saida_gpu = None;
+            quadro_pendente = false;
             injetor = injetor_para(monitor);
             prox_tentativa = 0;
+            let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+            em.envia_quadro(&embala(cab, &pacote), agora_us());
+            seg_q += 1;
+            seg_chave += chave as u32;
+            recebeu = true;
+            println!("  trocando pro monitor {} · encoder {}", monitor + 1, encoder.nome);
         }
 
         let t = agora_us();
         if parar.load(Ordering::Relaxed) {
-            // O dono deste PC clicou em "Encerrar acesso": avisa quem vê e sai.
-            for _ in 0..3 {
-                em.envia_cru(&aperto::pacote_resposta(aperto::ENCERRADO));
-            }
+            for _ in 0..3 { em.envia_cru(&aperto::pacote_resposta(aperto::ENCERRADO)); }
             println!("  acesso encerrado por quem está neste PC");
             return Ok(());
         }
-        // Captura caída (UAC, bloqueio…): tenta de novo, sem derrubar a sessão.
-        if let Some(c) = cap.as_mut() {
-            if let Ok(Some(st)) = c.filho.0.try_wait() {
-                println!("  captura interrompida ({st}) — provavelmente UAC ou tela de bloqueio; tentando de novo…");
-                cap = None;
-                prox_tentativa = t + 1_000_000;
-            }
-        }
         if cap.is_none() && t >= prox_tentativa {
-            while rtp_sock.recv_from(&mut buf).is_ok() {}
-            match inicia_captura(&cfg, monitor, &rtp_sock, &mut em, false) {
-                Ok(c) => {
-                    desemp = Desempacotador::new(c.codec);
-                    let _ = desemp.empurra(&c.primeiro);
-                    (w, h) = (0, 0);
-                    println!("  captura de volta (monitor {})", monitor + 1);
-                    cap = Some(c);
+            match inicia_video(&lib, &cfg, monitor) {
+                Ok((nova_cap, novo_encoder, primeiro, pacote, chave)) => {
+                    cap = Some(nova_cap);
+                    encoder = novo_encoder;
+                    ultimo_quadro = primeiro.bgra;
+                    ultimo_pts = primeiro.pts;
+                    ultimo_envio = Instant::now();
+                    ultimo_idr = primeiro.pts;
+                    saida_gpu = None;
+                    quadro_pendente = false;
+                    (w, h) = {
+                        let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
+                        (r.w as u16, r.h as u16)
+                    };
+                    injetor = injetor_para(monitor);
+                    let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+                    em.envia_quadro(&embala(cab, &pacote), agora_us());
+                    seg_q += 1;
+                    seg_chave += chave as u32;
+                    recebeu = true;
+                    println!("  captura voltou no monitor {} com {}", monitor + 1, encoder.nome);
                 }
-                Err(_) => prox_tentativa = agora_us() + 1_000_000,
+                Err(e) => {
+                    eprintln!("  captura ainda indisponível: {e}");
+                    prox_tentativa = t + 1_000_000;
+                }
             }
         }
 
-        if segundos > 0.0 && t - inicio > (segundos * 1e6) as u64 {
+        if let Some((pts, dados, chave)) = saida_gpu.take() {
+            if !dados.is_empty() {
+                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+                em.envia_quadro(&embala(cab, &dados), agora_us());
+                seg_q += 1;
+                seg_chave += chave as u32;
+                if chave { ultimo_idr = pts; }
+            }
+            ultimo_pts = pts;
+            ultimo_envio = Instant::now();
+            quadro_pendente = false;
+        }
+
+        let fps = if encoder.nome == "x264" { cfg.fps.min(30) } else { cfg.fps };
+        let intervalo = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
+        let repetir = Duration::from_secs_f64(1.0 / 30.0);
+        let agora = Instant::now();
+        let codificar_novo = quadro_pendente && agora.duration_since(ultimo_envio) >= intervalo;
+        let codificar_repetido = !quadro_pendente && agora.duration_since(ultimo_envio) >= repetir;
+        if encoder.gpu_d3d11 && codificar_repetido {
+            let pts = captura_dxgi::qpc_100us();
+            let inicio_encoder = Instant::now();
+            let (dados, chave) = encoder.codifica_gpu_repetido(pts).map_err(io::Error::other)?;
+            custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
+            if !dados.is_empty() {
+                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+                em.envia_quadro(&embala(cab, &dados), agora_us());
+                seg_q += 1;
+                seg_chave += chave as u32;
+                if chave { ultimo_idr = pts; }
+            }
+            ultimo_pts = pts;
+            ultimo_envio = agora;
+        } else if !encoder.gpu_d3d11 && (codificar_novo || codificar_repetido) {
+            let pts = if codificar_novo { ultimo_pts } else { captura_dxgi::qpc_100us() };
+            let idr = pts.saturating_sub(ultimo_idr) >= 20_000;
+            let inicio_encoder = Instant::now();
+            let (dados, chave) = encoder.codifica(&ultimo_quadro, pts, idr).map_err(io::Error::other)?;
+            custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
+            if !dados.is_empty() {
+                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
+                em.envia_quadro(&embala(cab, &dados), agora_us());
+                seg_q += 1;
+                seg_chave += chave as u32;
+                if chave { ultimo_idr = pts; }
+            }
+            ultimo_envio = agora;
+            quadro_pendente = false;
+        }
+
+        if segundos > 0.0 && t.saturating_sub(inicio) > (segundos * 1e6) as u64 {
             println!("  fim ({segundos:.0} s)");
+            println!("  etapas p50/p95 ms · apresentação→cópia DXGI {} · chamada DXGI {} · libavcodec {}", p50_p95_ms(&mut idade_captura_us), p50_p95_ms(&mut custo_captura_us), p50_p95_ms(&mut custo_encoder_us));
             return Ok(());
         }
         if t.saturating_sub(em.ultimo_contato_us) > 5_000_000 {
@@ -327,12 +358,9 @@ pub fn sessao(mut em: Emissor, mut cfg: CfgCaptura, monitor_inicial: u32, segund
             bytes_antes = em.bytes_enviados;
             (seg_q, seg_chave, seg_ev) = (0, 0, 0);
         }
-        if !chegou && em.folga_us() > 1500 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        if !recebeu && em.folga_us() > 1500 { std::thread::sleep(Duration::from_millis(1)); }
     }
 }
-
 // ---------------------------------------------------------------- aperto de mão (lado acessado)
 
 /// Tentativas de senha erradas (pra bloquear quem tenta adivinhar).
