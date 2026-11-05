@@ -115,7 +115,15 @@ fn compartilha(args: &[String]) -> io::Result<()> {
 fn anfitriao_console(args: &[String]) -> io::Result<()> {
     let cfg = Config::carrega_ou_cria()?;
     let aceitar_tudo = args.iter().any(|a| a == "--aceitar-tudo");
-    println!("Código deste PC: {}{}", formata_codigo(cfg.codigo), if aceitar_tudo { " · ACEITANDO PEDIDOS SEM SENHA SEM PERGUNTAR (teste)" } else { "" });
+    println!("Código deste PC: {}{}", formata_codigo(cfg.codigo), if aceitar_tudo { " · ACEITANDO PEDIDOS SEM SENHA SEM PERGUNTAR (teste, encerra sozinho em 2 min)" } else { "" });
+    if aceitar_tudo {
+        // Trava de segurança: esse modo nunca pode ficar esquecido rodando (05/11 ficou, num teste).
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(120));
+            println!("--aceitar-tudo: 2 min — encerrando por segurança");
+            std::process::exit(0);
+        });
+    }
     let estado: Arc<Mutex<EstadoAnfitriao>> = Arc::default();
     anfitriao::roda(cfg, estado, CfgCaptura::default(), aceitar_tudo);
     Ok(())
