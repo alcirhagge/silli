@@ -1,0 +1,8 @@
+services:
+  silli-ponto:
+    build: .
+    image: silli-ponto:local
+    container_name: silli-ponto
+    restart: unless-stopped
+    ports:
+      - "47900:47900/udp"

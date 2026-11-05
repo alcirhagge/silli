@@ -1,0 +1,36 @@
+[package]
+name = "silli"
+version = "0.1.0"
+edition = "2021"
+description = "Silli: acesso remoto direto pela rede do ISP. Mostra o codigo deste PC, acessa outro por codigo + senha."
+
+[dependencies]
+silli-transporte = { path = "../transporte" }
+silli-ponto = { path = "../ponto" }
+socket2 = "0.5"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+libloading = "0.9"
+raw-window-handle = "0.6"
+hmac = "0.13"
+sha2 = "0.11"
+getrandom = "0.4"
+x25519-dalek = { version = "3", features = ["static_secrets"] }
+ed25519-dalek = "3"
+hkdf = "0.13"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_System_Console",
+    "Win32_Security",
+]

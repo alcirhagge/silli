@@ -1,0 +1,8 @@
+[package]
+name = "silli-sonda"
+version = "0.1.0"
+edition = "2021"
+description = "Sonda de rede do Silli: mede latencia, variacao, perda e banda entre dois PCs por UDP direto."
+
+[dependencies]
+socket2 = "0.5"

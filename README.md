@@ -1,0 +1,55 @@
+# Silli
+
+Acesso remoto **direto pela rede do provedor**: o vídeo, o mouse e o teclado vão de um PC ao outro
+pelo caminho interno, sem depender da internet nem de servidor de terceiro no meio.
+
+## Como funciona
+
+- **`silli.exe`** — o app (Windows). A tela inicial mostra o **código** e a **senha** deste PC e um
+  campo pra **acessar outro PC** por código. Com senha entra direto; sem senha, a pessoa do outro PC
+  **aceita ou recusa** numa janela.
+- **Ponto de encontro** (`crates/ponto`) — servidor leve (UDP 47900) que só sabe "código → endereço" e
+  avisa o PC acessado que alguém quer entrar. Não vê vídeo, teclado nem senha. Roda em Docker.
+- **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
+  ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
+
+## Segurança
+
+- Cada PC tem uma identidade **Ed25519**, registrada no ponto de encontro junto com o código: quem
+  conecta confere que está falando com o PC certo (assinatura no aperto de mão).
+- Chaves da sessão por **X25519 + HKDF-SHA256**; com senha, a senha entra na derivação (prova
+  HMAC-SHA256, a senha nunca trafega).
+- Todo pacote da sessão em **ChaCha20-Poly1305**, uma chave por sentido, com janela anti-repetição.
+- 5 senhas erradas em 10 min bloqueiam o acesso por senha; todo acesso vai pra
+  `%APPDATA%\Silli\acessos.log`.
+
+## Crates
+
+| crate | o que é |
+|---|---|
+| `tela` (binário `silli`) | o app: janela (egui), captura/compressão (ffmpeg provisório), decodificação direta (libavcodec), mouse/teclado, instalador |
+| `transporte` | o protocolo de transporte e a criptografia |
+| `ponto` | o ponto de encontro (servidor + protocolo) |
+| `sonda` | mede latência/variação/perda/banda entre dois PCs |
+| `trafego` | simula vídeo sobre o transporte e mede |
+
+## Compilar
+
+```
+cargo build --release
+cargo test --release
+```
+
+O app precisa, ao lado do `silli.exe`: `ffmpeg.exe` (captura/compressão, provisório) e as DLLs
+`avcodec-62`, `avutil-60`, `swresample-6`, `swscale-9` (build *shared* do FFmpeg 8.1). Em
+desenvolvimento ficam em `ferramentas/` (fora do git).
+
+## Instalar num PC
+
+PowerShell **como Administrador**, na pasta com o `silli.exe`, o `ffmpeg.exe` e as DLLs:
+
+```
+.\silli.exe instalar
+```
+
+Instala em `C:\Program Files\Silli`, abre sozinho no logon e mostra o código e a senha.

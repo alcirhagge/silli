@@ -1,0 +1,9 @@
+[package]
+name = "silli-trafego"
+version = "0.1.0"
+edition = "2021"
+description = "Simula um fluxo de video sobre o transporte do Silli e mede o resultado."
+
+[dependencies]
+silli-transporte = { path = "../transporte" }
+socket2 = "0.5"

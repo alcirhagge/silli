@@ -1,0 +1,12 @@
+[package]
+name = "silli-ponto"
+version = "0.1.0"
+edition = "2021"
+description = "Ponto de encontro do Silli: codigo -> endereco, e avisa o PC acessado que alguem quer entrar. Nao carrega video."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "silli-ponto"
+path = "src/main.rs"
