@@ -59,3 +59,14 @@ PowerShell **como Administrador**, na pasta com o `silli.exe` e as DLLs:
 ```
 
 Instala em `C:\Program Files\Silli`, abre sozinho no logon e mostra o código e a senha.
+
+## App Android (`android/` + `crates/movel`)
+
+- **`crates/movel`** — conexão, autenticação, criptografia e entrada em Rust. Usa os mesmos arquivos de
+  protocolo do app do Windows. `simulador` é um PC falso para testes (nunca entra no APK).
+- **`android/`** — telas, gestos e vídeo (MediaCodec) em Kotlin, sem bibliotecas externas. Android 8.0+.
+- Gerar: `android\compilar.ps1` (teste, fala só com o PC simulado em `10.0.2.2:47950`) ou
+  `android\compilar.ps1 -Release`, com `SILLI_ANDROID_ASSINATURA` apontando para o `.properties` da chave
+  (`arquivo`, `alias`, `senha`). Toda versão publicada precisa de `versionCode` maior e da **mesma chave**.
+- PC simulado: `cargo run --release -p silli-movel --example pc_simulado --features simulador -- video.h264 1280 720`
+  (H.264 Annex B com AUD). No emulador x86 use vídeo leve: o relógio HPET derruba pacotes em taxa alta.

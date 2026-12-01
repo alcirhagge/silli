@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/sonda", "crates/transporte", "crates/trafego", "crates/tela", "crates/ponto"]
+members = ["crates/sonda", "crates/transporte", "crates/trafego", "crates/tela", "crates/ponto", "crates/movel"]
 
 [profile.release]
 opt-level = 3
