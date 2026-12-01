@@ -16,6 +16,10 @@ simulador = []
 name = "pc_simulado"
 required-features = ["simulador"]
 
+[[example]]
+name = "prova_reserva"
+required-features = ["simulador"]
+
 [dependencies]
 silli-transporte = { path = "../transporte" }
 silli-ponto = { path = "../ponto" }

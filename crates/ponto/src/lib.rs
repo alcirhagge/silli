@@ -1,6 +1,7 @@
 //! Protocolo do ponto de encontro (UDP, little-endian). Todo pacote começa com "SP" + versão + tipo.
 //!
-//! O ponto de encontro só APRESENTA os dois PCs: ele nunca vê vídeo, mouse, teclado nem senha.
+//! O ponto de encontro APRESENTA os dois lados. Se o caminho direto não abrir, ele também repassa os
+//! pacotes (`retransmissor`), já cifrados de ponta a ponta: vídeo, mouse, teclado e senha ele não lê.
 //!
 //!   PC acessado → REGISTRA(código, dono, chave pública, endereços locais)   a cada 5 s
 //!   ponto       → REGISTRADO(situação, endereço público visto)
@@ -11,7 +12,11 @@
 //! assina o aperto de mão, e ninguém no meio do caminho consegue imitar.
 //!   ponto       → CHAMADA(código, pedido, candidatos de quem vê)            pro PC acessado
 //!
-//! Candidatos = endereços locais (rede interna, tentados primeiro) + o endereço público que o ponto viu.
+//! Candidatos = endereços locais (rede interna, tentados primeiro) + o endereço público que o ponto viu
+//! + o próprio ponto (caminho reserva).
+
+pub mod retransmissor;
+pub mod servidor;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 

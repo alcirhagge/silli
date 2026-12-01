@@ -15,6 +15,9 @@ pelo caminho interno, sem depender da internet nem de servidor de terceiro no me
 - **Ponto de encontro** (`crates/ponto`) — servidor leve (UDP 47900) usado para procurar o PC quando
   a tentativa local falha. Os anfitriões renovam seus registros para continuarem localizáveis de
   fora da LAN. O serviço avisa o PC acessado e a sessão segue diretamente entre os dois PCs. Roda em Docker.
+- **Caminho reserva** (`crates/ponto/src/retransmissor.rs`) — se a conexão direta não abrir em 2 s
+  (NAT de operadora, VPN…), o ponto de encontro repassa os pacotes, já cifrados de ponta a ponta.
+  Ele não tem as chaves da sessão. Liga com `--publico <IPv4 do servidor>`.
 - **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
   ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
 

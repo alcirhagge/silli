@@ -57,6 +57,7 @@ struct Visto {
     eventos: Mutex<Vec<Ev>>,
     nome: Mutex<Option<String>>,
     quadros: AtomicU32,
+    fila: AtomicU32,
     parar: AtomicBool,
 }
 
@@ -104,7 +105,7 @@ impl Simulador {
                 };
                 let _ = sock.send_to(&r.bytes(), de);
                 let (op, v) = (op.clone(), v.clone());
-                std::thread::spawn(move || match atende(sessao, de, &op, &v) {
+                std::thread::spawn(move || match atende(sessao, &[de], &op, &v) {
                     Ok(()) if op.mostra => println!("sessão terminou"),
                     Err(e) if op.mostra => println!("sessão terminou com erro: {e}"),
                     _ => {}
@@ -116,6 +117,75 @@ impl Simulador {
             ponto,
             visto,
         }
+    }
+
+    /// PC simulado que se registra num ponto de encontro de verdade, como o app do Windows.
+    /// `so_reserva`: como se o caminho direto estivesse bloqueado, só fala com o próprio ponto.
+    pub fn registrado(op: Opcoes, ponto: SocketAddr, so_reserva: bool) -> std::io::Result<Self> {
+        let sock = UdpSocket::bind("0.0.0.0:0")?;
+        let visto: Arc<Visto> = Arc::default();
+        let (codigo, v) = (op.codigo, visto.clone());
+        let registra = Msg::Registra {
+            codigo,
+            dono: [9; 16],
+            chave: Identidade::de_semente([7; 32]).publica(),
+            locais: vec![],
+        }
+        .bytes();
+        sock.set_read_timeout(Some(Duration::from_secs(3)))?;
+        sock.send_to(&registra, ponto)?;
+        let mut buf = [0u8; 1500];
+        let (n, de) = sock.recv_from(&mut buf)?;
+        if de != ponto
+            || !matches!(
+                Msg::le(&buf[..n]),
+                Some(Msg::Registrado { situacao: OK, .. })
+            )
+        {
+            return Err(std::io::Error::other("o ponto não aceitou o registro"));
+        }
+        // Continua registrando durante a sessão, pelo mesmo socket dela.
+        let (batida, v2) = (sock.try_clone()?, visto.clone());
+        std::thread::spawn(move || {
+            while !v2.parar.load(Ordering::Relaxed) {
+                let _ = batida.send_to(&registra, ponto);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+        std::thread::spawn(move || {
+            let mut atendidos = Vec::new();
+            while !v.parar.load(Ordering::Relaxed) {
+                let _ = sock.set_nonblocking(false);
+                let _ = sock.set_read_timeout(Some(Duration::from_millis(100)));
+                let Ok((n, de)) = sock.recv_from(&mut buf) else {
+                    continue;
+                };
+                let Some(Msg::Chamada {
+                    pedido, candidatos, ..
+                }) = Msg::le(&buf[..n])
+                else {
+                    continue;
+                };
+                if de != ponto || atendidos.contains(&pedido) {
+                    continue;
+                }
+                atendidos.push(pedido);
+                let lista: Vec<SocketAddr> = candidatos
+                    .into_iter()
+                    .map(SocketAddr::V4)
+                    .filter(|c| !so_reserva || *c == ponto)
+                    .collect();
+                let fim = sock.try_clone().and_then(|s| atende(s, &lista, &op, &v));
+                if op.mostra {
+                    println!("sessão terminou: {fim:?}");
+                }
+            }
+        });
+        Ok(Self {
+            codigo,
+            ponto,
+            visto,
+        })
     }
 
     pub fn espera_eventos(&self, n: usize) -> Vec<Ev> {
@@ -133,6 +203,11 @@ impl Simulador {
         self.visto.nome.lock().unwrap().clone()
     }
 
+    /// Bytes que o PC simulado ainda não conseguiu mandar.
+    pub fn fila_de_envio(&self) -> u32 {
+        self.visto.fila.load(Ordering::Relaxed)
+    }
+
     pub fn quadros_enviados(&self) -> u32 {
         self.visto.quadros.load(Ordering::Relaxed)
     }
@@ -144,7 +219,12 @@ impl Drop for Simulador {
     }
 }
 
-fn atende(sock: UdpSocket, de: SocketAddr, op: &Opcoes, v: &Visto) -> std::io::Result<()> {
+fn atende(
+    sock: UdpSocket,
+    candidatos: &[SocketAddr],
+    op: &Opcoes,
+    v: &Visto,
+) -> std::io::Result<()> {
     let cfg = ConfigEmissor {
         inicial_bps: 30e6,
         min_bps: 24e6,
@@ -152,16 +232,12 @@ fn atende(sock: UdpSocket, de: SocketAddr, op: &Opcoes, v: &Visto) -> std::io::R
         pular_acima_ms: None,
         ..Default::default()
     };
-    let mut em = Emissor::conecta_algum(sock, &[de], cfg, Duration::from_secs(6))?;
+    let mut em = Emissor::conecta_algum(sock, candidatos, cfg, Duration::from_secs(6))?;
     let espera = Duration::from_millis(2);
     if op.sem_cifra {
         em.envia_cru(&aperto::pacote_resposta(aperto::ACEITO));
     } else {
-        let d = aperto::desafio(
-            &Identidade::de_semente([7; 32]),
-            op.codigo,
-            "PC simulado",
-        );
+        let d = aperto::desafio(&Identidade::de_semente([7; 32]), op.codigo, "PC simulado");
         let (inicio, mut ultimo) = (Instant::now(), None::<Instant>);
         let pedido = loop {
             if inicio.elapsed() > Duration::from_secs(8) || v.parar.load(Ordering::Relaxed) {
@@ -247,7 +323,11 @@ fn atende(sock: UdpSocket, de: SocketAddr, op: &Opcoes, v: &Visto) -> std::io::R
             em.envia_quadro(&embala(cab, dados), agora_us());
             v.quadros.fetch_add(1, Ordering::Relaxed);
         }
-        std::thread::sleep(espera);
+        v.fila.store(em.fila_bytes() as u32, Ordering::Relaxed);
+        // Mesma regra do app do Windows: dormir com pacote para sair atrasa o vídeo.
+        if em.folga_us() > 1500 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
     Ok(())
 }

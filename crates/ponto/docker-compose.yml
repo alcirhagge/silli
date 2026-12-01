@@ -4,5 +4,7 @@ services:
     image: silli-ponto:local
     container_name: silli-ponto
     restart: unless-stopped
+    # --publico liga o caminho reserva (repasse cifrado quando a conexao direta nao abre).
+    command: ["silli-ponto", "--publico", "187.77.224.189"]
     ports:
       - "47900:47900/udp"

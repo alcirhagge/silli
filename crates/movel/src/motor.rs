@@ -756,6 +756,67 @@ mod testes {
         assert!(e.aviso.contains("não está ligado"), "{}", e.aviso);
     }
 
+    /// Ponto de encontro de verdade, com o caminho reserva ligado ou não.
+    fn ponto_real(reserva: bool) -> SocketAddr {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(ponto) = sock.local_addr().unwrap() else {
+            unreachable!()
+        };
+        std::thread::spawn(move || silli_ponto::servidor::roda(sock, reserva.then_some(ponto)));
+        SocketAddr::V4(ponto)
+    }
+
+    /// Conecta, confere vídeo e toque e devolve o caminho usado.
+    fn usa(sim: &Simulador, toque: u16, ja_vistos: usize) -> String {
+        let m = Motor::conecta(pedido(sim, "abcd-efgh")).unwrap();
+        for _ in 0..30 {
+            let q = m.quadro(Duration::from_secs(8)).unwrap();
+            assert!(q.is_some(), "{:?}", m.estado());
+        }
+        while m.estado().fase != Fase::Conectado {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ev = Ev::Move { x: toque, y: 1 };
+        m.entrada(ev);
+        assert_eq!(sim.espera_eventos(ja_vistos + 1).last(), Some(&ev));
+        let caminho = m.estado().caminho;
+        m.encerra();
+        assert_eq!(espera_fim(&m).aviso, "Sessão encerrada");
+        assert_eq!(sim.espera_eventos(ja_vistos + 2).len(), ja_vistos + 2);
+        caminho
+    }
+
+    #[test]
+    fn caminho_direto_bloqueado_usa_o_ponto_e_reconecta_em_seguida() {
+        let ponto = ponto_real(true);
+        let sim = Simulador::registrado(Opcoes::default(), ponto, true).unwrap();
+        assert_eq!(usa(&sim, 100, 0), ponto.to_string());
+        assert_eq!(usa(&sim, 200, 2), ponto.to_string());
+    }
+
+    #[test]
+    fn caminho_direto_aberto_nao_passa_pelo_ponto() {
+        let ponto = ponto_real(true);
+        let sim = Simulador::registrado(Opcoes::default(), ponto, false).unwrap();
+        assert_ne!(usa(&sim, 100, 0), ponto.to_string());
+    }
+
+    #[test]
+    fn sem_caminho_reserva_a_conexao_bloqueada_falha() {
+        let ponto = ponto_real(false);
+        let sim = Simulador::registrado(Opcoes::default(), ponto, true).unwrap();
+        let e = espera_fim(&Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap());
+        assert!(e.aviso.contains("não abriu"), "{}", e.aviso);
+    }
+
+    #[test]
+    fn senha_errada_pelo_caminho_reserva_nao_mostra_nada() {
+        let sim = Simulador::registrado(Opcoes::default(), ponto_real(true), true).unwrap();
+        let m = Motor::conecta(pedido(&sim, "zzzz-zzzz")).unwrap();
+        assert_eq!(espera_fim(&m).aviso, "senha incorreta");
+        sem_video(&m);
+    }
+
     #[test]
     fn chat_mal_formado_e_recusado() {
         let mut p = vec![MAGIA[0], MAGIA[1], VERSAO, CHAT, 5, 0, 0, 0, 2, 0];
