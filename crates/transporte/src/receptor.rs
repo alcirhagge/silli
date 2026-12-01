@@ -20,6 +20,29 @@ pub enum EventoRx {
     Externo(SocketAddr, Vec<u8>),
 }
 
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    #[test]
+    fn filtra_origem_antes_de_abrir_sessao() {
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let destino = socket.local_addr().unwrap();
+        let par = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let origem = par.local_addr().unwrap();
+        let mut rx = Receptor::new(socket);
+        let espera = Duration::from_millis(100);
+
+        par.send_to(&ola(OLA, 1), destino).unwrap();
+        assert!(rx.passo_filtrado(espera, |_| false).unwrap().is_empty());
+        assert!(rx.sessao.is_none());
+
+        par.send_to(&ola(OLA, 1), destino).unwrap();
+        let eventos = rx.passo_filtrado(espera, |de| de == origem).unwrap();
+        assert!(matches!(eventos.as_slice(), [EventoRx::NovaSessao(de, 1)] if *de == origem));
+    }
+}
+
 pub struct SessaoRx {
     pub par: SocketAddr,
     pub id: u32,
@@ -155,6 +178,11 @@ impl Receptor {
     /// Recebe no máximo um pacote (esperando até `espera`) e faz a manutenção: entrega quadros,
     /// manda retorno, encerra sessão parada.
     pub fn passo(&mut self, espera: Duration) -> io::Result<Vec<EventoRx>> {
+        self.passo_filtrado(espera, |_| true)
+    }
+
+    /// Restringe quais origens podem iniciar uma sessão, sem filtrar os pacotes de descoberta.
+    pub fn passo_filtrado(&mut self, espera: Duration, aceita: impl Fn(SocketAddr) -> bool) -> io::Result<Vec<EventoRx>> {
         let mut ev = Vec::new();
         self.sock.set_read_timeout(Some(espera.max(Duration::from_millis(1))))?;
         match self.sock.recv_from(&mut self.buf) {
@@ -210,7 +238,7 @@ impl Receptor {
                         // Sessão cifrada ativa não é "sequestrada" por um OLA aberto de outro lugar:
                         // só cede depois que ela ficar em silêncio.
                         let protegida = matches!(&self.sessao, Some(s) if s.cifra.is_some() && chegada.saturating_sub(s.ultimo_pacote) < self.silencio_us);
-                        if nova && !protegida {
+                        if nova && !protegida && aceita(de) {
                             if let Some(velha) = self.sessao.take() {
                                 ev.push(EventoRx::FimSessao(Box::new(velha)));
                             }

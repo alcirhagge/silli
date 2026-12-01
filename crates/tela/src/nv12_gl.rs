@@ -21,7 +21,7 @@ struct GlState {
     uv_sampler: Option<glow::UniformLocation>,
     generation: u64,
     size: (usize, usize),
-    failed: bool,
+    erro: Option<String>,
 }
 
 #[derive(Default)]
@@ -30,16 +30,20 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    pub fn erro(&self) -> Option<String> {
+        self.state.lock().unwrap().erro.clone()
+    }
+
     pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect, frame: Arc<Mutex<Frame>>) {
         let state = self.state.clone();
         let callback = CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             let mut state = state.lock().unwrap();
-            if state.failed { return; }
+            if state.erro.is_some() { return; }
             if state.program.is_none() {
                 if let Err(e) = inicializa(gl, &mut state) {
                     eprintln!("shader NV12/OpenGL indisponivel: {e}");
-                    state.failed = true;
+                    state.erro = Some(e);
                     return;
                 }
             }

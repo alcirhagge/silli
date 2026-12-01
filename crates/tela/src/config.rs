@@ -3,8 +3,23 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 pub const PONTO_PADRAO: &str = "187.77.224.189:47900";
+static PERFIL_PORTATIL: OnceLock<()> = OnceLock::new();
+
+pub fn ativa_portatil() {
+    let _ = PERFIL_PORTATIL.set(());
+}
+
+pub fn portatil() -> bool {
+    PERFIL_PORTATIL.get().is_some()
+}
+
+pub fn video_compativel() -> bool {
+    static COMPATIVEL: OnceLock<bool> = OnceLock::new();
+    *COMPATIVEL.get_or_init(|| std::env::var_os("SILLI_VIDEO_COMPATIVEL").is_some_and(|v| v == "1"))
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -37,12 +52,11 @@ pub fn gera_senha() -> String {
 
 pub fn pasta() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("Silli")
+    base.join(if portatil() { "Silli LAN" } else { "Silli" })
 }
 
 fn caminho() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("Silli").join("config.txt")
+    pasta().join("config.txt")
 }
 
 fn hex(b: &[u8]) -> String {
@@ -99,7 +113,7 @@ impl Config {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mut s = format!("codigo={}\ndono={}\nsenha={}\n", self.codigo, hex(&self.dono), self.senha);
+        let mut s = format!("codigo={}\ndono={}\nsenha={}\nidentidade={}\n", self.codigo, hex(&self.dono), self.senha, hex(&self.identidade));
         for pt in &self.pontos {
             s.push_str(&format!("ponto={pt}\n"));
         }

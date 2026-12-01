@@ -21,6 +21,7 @@ mod captura_dxgi;
 mod config;
 mod entrada;
 mod instalar;
+mod lan;
 mod latencia;
 mod libav;
 mod nv12_gl;
@@ -57,7 +58,20 @@ fn main() -> ExitCode {
     win::dpi_real();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
-        None => app(),
+        None => {
+            let nome_portatil = std::env::current_exe().ok().is_some_and(|exe| {
+                exe.file_stem().and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|nome| nome.eq_ignore_ascii_case("Silli-LAN"))
+            });
+            if nome_portatil {
+                config::ativa_portatil();
+            }
+            app()
+        }
+        Some("portatil") => {
+            config::ativa_portatil();
+            app()
+        }
         Some("instalar") => instalar::instalar(),
         Some("desinstalar") => instalar::desinstalar(),
         Some("latencia") => latencia::executa(&args[1..]),
@@ -140,7 +154,8 @@ fn app() -> io::Result<()> {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     unsafe {
         // Uma instância só (a do logon). Uma segunda só avisa.
-        let _m = windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\SilliApp"));
+        let mutex = if config::portatil() { w!("Local\\SilliLanPortatil") } else { w!("Local\\SilliApp") };
+        let _m = windows::Win32::System::Threading::CreateMutexW(None, true, mutex);
         if GetLastError() == ERROR_ALREADY_EXISTS {
             windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                 None,
@@ -152,13 +167,16 @@ fn app() -> io::Result<()> {
         }
         std::mem::forget(_m);
         // Sem console aparecendo junto (aberto pela tarefa do logon ou pelo atalho).
-        let _ = windows::Win32::System::Console::FreeConsole();
+        if !config::portatil() {
+            let _ = windows::Win32::System::Console::FreeConsole();
+        }
     }
     let cfg = Config::carrega_ou_cria()?;
     let estado: Arc<Mutex<EstadoAnfitriao>> = Arc::default();
     let (cfg2, estado2) = (cfg.clone(), estado.clone());
     std::thread::spawn(move || anfitriao::roda(cfg2, estado2, CfgCaptura::default(), false));
-    janela_quem_ve(PORTA, cfg, estado, None, true, true)
+    let portatil = config::portatil();
+    janela_quem_ve(PORTA, cfg, estado, None, true, !portatil)
 }
 
 fn quem_ve(args: &[String], conectar: Option<(u32, String)>) -> io::Result<()> {
@@ -190,6 +208,7 @@ struct Painel {
     status: String,
     /// Mensagem da tentativa de conexão ("procurando…", "senha incorreta"…).
     aviso: String,
+    video: String,
 }
 
 #[derive(Default)]
@@ -216,6 +235,7 @@ impl Compartilhado {
             f.bytes.clear();
             f.generation = f.generation.wrapping_add(1);
         }
+        self.painel.lock().unwrap().video.clear();
     }
 
     fn redesenha(&self) {
@@ -246,6 +266,7 @@ enum Cmd {
 fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar>, c: Arc<Compartilhado>) {
     let mut dec: Option<(Decodificador<'static>, Codec, bool)> = None;
     let mut nv12 = Vec::new();
+    let mut ultimo_diagnostico = None;
     while let Ok(primeira) = rx.recv() {
         let mut lote = vec![primeira];
         while let Ok(m) = rx.try_recv() {
@@ -256,6 +277,7 @@ fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar
         for (i, m) in lote.into_iter().enumerate() {
             let ParaDecodificar::Quadro { cab, dados, chegou } = m else {
                 dec = None;
+                ultimo_diagnostico = None;
                 continue;
             };
             if dec.as_ref().is_none_or(|(_, cd, _)| *cd != cab.codec) {
@@ -279,6 +301,18 @@ fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar
             nv12.resize(lw * lh * 3 / 2, 0);
             if let Saida::Imagem = d.alimenta(&dados, Some(i) == ultimo, &mut nv12, lw, lh) {
                 let agora = agora_us();
+                let diagnostico = if ultimo_diagnostico.is_none_or(|t| agora.saturating_sub(t) >= 1_000_000) {
+                    ultimo_diagnostico = Some(agora);
+                    let (mut escuro, mut claro) = (u8::MAX, u8::MIN);
+                    for &y in &nv12[..lw * lh] {
+                        escuro = escuro.min(y);
+                        claro = claro.max(y);
+                    }
+                    let decoder = if d.usa_d3d11_va() { "D3D11VA" } else { "CPU" };
+                    Some(format!("{lw}×{lh} · {decoder} · luma {escuro}–{claro}"))
+                } else {
+                    None
+                };
                 {
                     let mut m = c.medidas.lock().unwrap();
                     m.decodificar.push(agora.saturating_sub(chegou));
@@ -292,6 +326,9 @@ fn thread_decodificadora(lib: &'static Libav, rx: mpsc::Receiver<ParaDecodificar
                 }
                 let mut p = c.painel.lock().unwrap();
                 (p.monitor, p.monitores) = (cab.monitor, cab.monitores);
+                if let Some(diagnostico) = diagnostico {
+                    p.video = diagnostico;
+                }
                 drop(p);
                 c.redesenha();
             }
@@ -304,13 +341,34 @@ struct Pendente {
     senha: String,
     pedido: u32,
     desde: Instant,
-    /// Identidade do PC (veio do ponto de encontro): confere a assinatura do desafio.
+    lan: Option<BuscaLan>,
+    /// Identidade anunciada na LAN ou pelo ponto de encontro, usada para verificar o desafio.
     chave_pc: Option<[u8; 32]>,
     /// Resposta já calculada pro desafio repetido (mesmo nonce → mesma resposta, mesmas chaves).
     cache: Option<([u8; 16], Vec<u8>)>,
     lembrar: bool,
     /// Nome do PC acessado (veio assinado no desafio) — vai pros recentes.
     nome_pc: Option<String>,
+}
+
+struct BuscaLan {
+    redes: lan::SubRedes,
+    destinos: Vec<SocketAddr>,
+    repetiu: bool,
+    oferta: Option<(SocketAddr, Instant)>,
+}
+
+impl BuscaLan {
+    fn envia(&self, rx: &Receptor, codigo: u32, pedido: u32) {
+        if let Some((par, _)) = self.oferta {
+            rx.envia_para(&Msg::ChamadaLan { codigo, pedido }.bytes(), par);
+        } else {
+            let pacote = Msg::ProcuraLan { codigo, pedido }.bytes();
+            for &destino in &self.destinos {
+                rx.envia_para(&pacote, destino);
+            }
+        }
+    }
 }
 
 fn encerra_local(rx: &mut Receptor, c: &Compartilhado, tx_dec: &mpsc::Sender<ParaDecodificar>) {
@@ -323,29 +381,32 @@ fn encerra_local(rx: &mut Receptor, c: &Compartilhado, tx_dec: &mpsc::Sender<Par
     c.redesenha();
 }
 
-fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, tx_dec: mpsc::Sender<ParaDecodificar>, rx_ev: mpsc::Receiver<Ev>, rx_cmd: mpsc::Receiver<Cmd>, exige_cifra: bool) -> io::Result<()> {
+fn thread_rede(sock: UdpSocket, pontos_cfg: Vec<String>, c: Arc<Compartilhado>, tx_dec: mpsc::Sender<ParaDecodificar>, rx_ev: mpsc::Receiver<Ev>, rx_cmd: mpsc::Receiver<Cmd>, exige_cifra: bool) -> io::Result<()> {
     let porta = sock.local_addr()?.port();
+    let pode_broadcast = sock.set_broadcast(true).is_ok();
     let mut rx = Receptor::new(sock);
+    let mut pontos = Vec::new();
     let mut canal = CanalEnvio::default();
     let mut prox_print = u64::MAX;
     let (mut perdidos, mut eventos) = (0u32, 0u32);
     let mut pendente: Option<Pendente> = None;
+    let mut ultima_busca: Option<Instant> = None;
     loop {
-        // Pedido de conexão por código: pergunta ao ponto de encontro (pelo MESMO socket da sessão).
         while let Ok(cmd) = rx_cmd.try_recv() {
             match cmd {
                 Cmd::Conectar { codigo, senha, lembrar } => {
-                    if pontos.is_empty() {
-                        c.aviso("nenhum ponto de encontro configurado");
+                    if ultima_busca.is_some_and(|t| t.elapsed() < lan::REPETE) {
                         continue;
                     }
+                    encerra_local(&mut rx, &c, &tx_dec);
                     let pedido = u32::from_le_bytes(config::aleatorio::<4>());
-                    for p in &pontos {
-                        let locais = candidato_local(*p, porta);
-                        rx.envia_para(&Msg::Procura { codigo, pedido, locais }.bytes(), *p);
-                    }
-                    c.aviso(format!("procurando {}…", formata_codigo(codigo)));
-                    pendente = Some(Pendente { codigo, senha, pedido, desde: Instant::now(), chave_pc: None, cache: None, lembrar, nome_pc: None });
+                    let redes = lan::SubRedes::locais();
+                    let destinos = if pode_broadcast { redes.broadcasts() } else { Vec::new() };
+                    let busca = BuscaLan { redes, destinos, repetiu: false, oferta: None };
+                    busca.envia(&rx, codigo, pedido);
+                    ultima_busca = Some(Instant::now());
+                    c.aviso(format!("procurando {} na rede local…", formata_codigo(codigo)));
+                    pendente = Some(Pendente { codigo, senha, pedido, desde: Instant::now(), lan: Some(busca), chave_pc: None, cache: None, lembrar, nome_pc: None });
                 }
                 Cmd::Encerrar => {
                     if rx.sessao.is_some() {
@@ -361,17 +422,58 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                 }
             }
         }
-        if let Some(p) = &pendente {
-            if rx.sessao.is_none() && p.desde.elapsed() > Duration::from_secs(12) {
+        if let Some(p) = &mut pendente {
+            if let Some(busca) = &mut p.lan {
+                let (desde, prazo) = busca.oferta.map_or((p.desde, lan::ESPERA), |(_, t)| (t, lan::ABERTURA));
+                if p.cache.is_none() && (busca.destinos.is_empty() || desde.elapsed() >= prazo) {
+                    encerra_local(&mut rx, &c, &tx_dec);
+                    pontos = pontos_cfg.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
+                    if pontos.is_empty() {
+                        c.aviso("PC indisponível na rede local e sem ponto de encontro configurado ou resolvido");
+                        pendente = None;
+                        continue;
+                    }
+                    p.lan = None;
+                    p.chave_pc = None;
+                    p.pedido = u32::from_le_bytes(config::aleatorio::<4>());
+                    p.desde = Instant::now();
+                    for &ponto in &pontos {
+                        let locais = candidato_local(ponto, porta);
+                        rx.envia_para(&Msg::Procura { codigo: p.codigo, pedido: p.pedido, locais }.bytes(), ponto);
+                    }
+                    c.aviso(format!("procurando {} pelo ponto de encontro…", formata_codigo(p.codigo)));
+                } else if p.cache.is_none() && !busca.repetiu && rx.sessao.is_none() && desde.elapsed() >= lan::REPETE {
+                    busca.envia(&rx, p.codigo, p.pedido);
+                    busca.repetiu = true;
+                }
+            } else if p.cache.is_none() && p.desde.elapsed() > Duration::from_secs(12) {
+                encerra_local(&mut rx, &c, &tx_dec);
                 c.aviso(format!("{} não respondeu — ele está ligado e com o Silli aberto?", formata_codigo(p.codigo)));
                 pendente = None;
             }
         }
 
-        for ev in rx.passo(Duration::from_millis(1))? {
+        for ev in rx.passo_filtrado(Duration::from_millis(1), |de| {
+            if let Some(busca) = pendente.as_ref().and_then(|p| p.lan.as_ref()) {
+                return busca.oferta.is_some_and(|(par, _)| par.ip() == de.ip());
+            }
+            !exige_cifra || pendente.as_ref().is_some_and(|p| p.chave_pc.is_some())
+        })? {
             match ev {
-                EventoRx::Externo(_, b) => match Msg::le(&b) {
-                    Some(Msg::Encontrado { pedido, situacao, chave, candidatos }) if pendente.as_ref().is_some_and(|p| p.pedido == pedido) => match situacao {
+                EventoRx::Externo(de, b) => match Msg::le(&b) {
+                    Some(Msg::EncontradoLan { codigo, pedido, chave })
+                        if de.port() == silli_ponto::PORTA_LAN && chave != [0; 32] =>
+                    {
+                        let Some(p) = pendente.as_mut().filter(|p| p.codigo == codigo && p.pedido == pedido) else { continue };
+                        let Some(busca) = p.lan.as_mut().filter(|b| b.oferta.is_none() && b.redes.contem_par(de)) else { continue };
+                        busca.oferta = Some((de, Instant::now()));
+                        busca.repetiu = false;
+                        p.chave_pc = Some(chave);
+                        busca.envia(&rx, codigo, pedido);
+                        c.aviso("PC encontrado na rede local, conectando…");
+                    }
+                    Some(Msg::Encontrado { pedido, situacao, chave, candidatos })
+                        if pontos.contains(&de) && pendente.as_ref().is_some_and(|p| p.lan.is_none() && p.pedido == pedido && p.chave_pc.is_none()) => match situacao {
                         silli_ponto::OK => {
                             if chave != [0; 32] {
                                 pendente.as_mut().unwrap().chave_pc = Some(chave);
@@ -422,7 +524,7 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                         canal.confirma(s);
                     } else if let Some(d) = aperto::le_desafio(&b) {
                         // Desafio do PC acessado: confere a identidade dele e responde (senha ou pedido de aceite).
-                        let Some(p) = pendente.as_mut() else { continue };
+                        let Some(p) = pendente.as_mut().filter(|p| p.chave_pc.is_some()) else { continue };
                         if let Some((nonce, pkt)) = &p.cache {
                             if *nonce == d.nonce {
                                 let pkt = pkt.clone();
@@ -440,12 +542,18 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                                 c.aviso(msg);
                             }
                             Err(m) => {
+                                if p.lan.is_some() {
+                                    continue;
+                                }
                                 c.aviso(m);
                                 pendente = None;
                                 encerra_local(&mut rx, &c, &tx_dec);
                             }
                         }
                     } else if let Some(r) = aperto::le_resposta(&b) {
+                        if pendente.as_ref().is_none_or(|p| p.cache.is_none()) {
+                            continue;
+                        }
                         match r {
                             aperto::ACEITO => {
                                 rx.confirma_cifra();
@@ -469,7 +577,8 @@ fn thread_rede(sock: UdpSocket, pontos: Vec<SocketAddr>, c: Arc<Compartilhado>, 
                     println!("\n[{}] desconectou · {} quadros · {} salvos pelo FEC · {} perdidos", s.par, s.ok, s.recuperados, s.perdidos);
                     let _ = tx_dec.send(ParaDecodificar::Reinicia);
                     prox_print = u64::MAX;
-                    if pendente.take().is_some() {
+                    if pendente.as_ref().is_some_and(|p| p.cache.is_some()) {
+                        pendente = None;
                         c.aviso("sessão encerrada");
                     }
                     let mut p = c.painel.lock().unwrap();
@@ -547,9 +656,16 @@ fn sobe_quem_ve(porta: u16, cfg: &Config, exige_cifra: bool) -> io::Result<(Arc<
 
 fn sobe_quem_ve_com_ev(porta: u16, cfg: &Config, exige_cifra: bool) -> io::Result<(Arc<Compartilhado>, mpsc::Sender<Ev>, mpsc::Sender<Cmd>, Rede)> {
     let lib: &'static Libav = Box::leak(Box::new(Libav::carrega().map_err(io::Error::other)?));
-    let sock = abre(SocketAddr::from(([0, 0, 0, 0], porta)), 16 << 20, 1 << 20).map_err(|e| io::Error::new(e.kind(), format!("porta UDP {porta}: {e} (outro Silli aberto?)")))?;
-    println!("silli: recebendo em UDP {porta} (decodificador: {})", lib.pasta.display());
-    let pontos: Vec<SocketAddr> = cfg.pontos.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
+    let abre_viewer = |porta| abre(SocketAddr::from(([0, 0, 0, 0], porta)), 16 << 20, 1 << 20);
+    let sock = abre_viewer(porta).or_else(|e| {
+        if config::portatil() && e.kind() == ErrorKind::AddrInUse {
+            abre_viewer(0)
+        } else {
+            Err(e)
+        }
+    }).map_err(|e| io::Error::new(e.kind(), format!("porta UDP {porta}: {e} (outro Silli aberto?)")))?;
+    println!("silli: recebendo em UDP {} (decodificador: {})", sock.local_addr()?.port(), lib.pasta.display());
+    let pontos = cfg.pontos.clone();
     let c: Arc<Compartilhado> = Arc::default();
     *c.recentes.lock().unwrap() = recentes::carrega();
     let (tx_dec, rx_dec) = mpsc::channel::<ParaDecodificar>();
@@ -568,15 +684,16 @@ fn janela_quem_ve(porta: u16, cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, 
     if let Some((codigo, senha)) = conectar {
         let _ = tx_cmd.send(Cmd::Conectar { codigo, senha, lembrar: false });
     }
+    let titulo = if config::portatil() { "Silli LAN — Prévia" } else { "Silli" };
     let opcoes = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Silli").with_inner_size([1280.0, 760.0]),
+        viewport: egui::ViewportBuilder::default().with_title(titulo).with_inner_size([1280.0, 760.0]),
         // Sem vsync: a imagem vai pra tela assim que fica pronta (vsync seguraria até 1 quadro).
         glow_options: eframe::egui_glow::GlowConfiguration { vsync: false, ..Default::default() },
         ..Default::default()
     };
     let c_app = c.clone();
     eframe::run_native(
-        "Silli",
+        titulo,
         opcoes,
         Box::new(move |cc| {
             let _ = c_app.ctx.set(cc.egui_ctx.clone());
@@ -663,28 +780,44 @@ impl AppSilli {
 
     /// Barra da sessão (a mesma na janela e na tela cheia).
     fn barra(&mut self, ui: &mut egui::Ui, monitor: u8, monitores: u8, par: SocketAddr, status: &str) {
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(format!("Silli · {par}")).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Silli").strong());
+            ui.menu_button("Diagnóstico", |ui| {
+                ui.label(format!("PC remoto · {par}"));
+                ui.label(status);
+                let p = self.c.painel.lock().unwrap();
+                if !p.video.is_empty() {
+                    ui.label(&p.video);
+                }
+                if let Some(erro) = self.nv12.erro() {
+                    ui.label(format!("OpenGL: {erro}"));
+                }
+            });
             ui.separator();
             let rotulo = if self.tela_cheia { "Sair da tela cheia" } else { "Tela cheia" };
             if ui.button(rotulo).on_hover_text("Ctrl+Alt+Enter").clicked() {
                 let ctx = ui.ctx().clone();
                 self.alterna_tela_cheia(&ctx);
             }
+            let monitor_atual = format!("Monitor {}", monitor + 1);
             if monitores > 1 {
-                ui.separator();
-                for i in 0..monitores {
-                    if ui.selectable_label(i == monitor, format!("Monitor {}", i + 1)).on_hover_text("Ctrl+Alt+M = próximo").clicked() && i != monitor {
-                        self.manda(Ev::Controle { cmd: CMD_MONITOR, arg: i as u16 });
+                ui.menu_button(monitor_atual, |ui| {
+                    for i in 0..monitores {
+                        if ui.selectable_label(i == monitor, format!("Monitor {}", i + 1)).clicked() {
+                            if i != monitor {
+                                self.manda(Ev::Controle { cmd: CMD_MONITOR, arg: i as u16 });
+                            }
+                            ui.close();
+                        }
                     }
-                }
+                }).response.on_hover_text("Ctrl+Alt+M · Próximo monitor");
+            } else if monitores == 1 {
+                ui.label(monitor_atual);
             }
             ui.separator();
             if ui.button("Desconectar").clicked() {
                 let _ = self.tx_cmd.send(Cmd::Encerrar);
             }
-            ui.separator();
-            ui.label(egui::RichText::new(status).small().weak());
         });
     }
 
@@ -932,12 +1065,12 @@ impl eframe::App for AppSilli {
         };
         let has_video = video_w > 0 && video_h > 0;
         if has_video { self.origem = (video_w, video_h); }
-        win::captura(par.is_some());
         if win::pediu_monitor() && par.is_some() && monitores > 1 {
             self.manda(Ev::Controle { cmd: CMD_MONITOR, arg: ((monitor + 1) % monitores) as u16 });
         }
 
         let Some(par) = par else {
+            win::captura(false);
             if self.tela_cheia {
                 self.alterna_tela_cheia(&ctx);
             }
@@ -954,7 +1087,13 @@ impl eframe::App for AppSilli {
         }
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
             let area = ui.max_rect();
-            if has_video {
+            if let Some(erro) = self.nv12.erro() {
+                    self.rect_imagem = None;
+                    ui.centered_and_justified(|ui| {
+                        ui.label("Falha ao desenhar o vídeo. Consulte Diagnóstico.")
+                            .on_hover_text(erro);
+                    });
+            } else if has_video {
                     let (ow, oh) = (self.origem.0 as f32, self.origem.1 as f32);
                     let e = (area.width() / ow).min(area.height() / oh);
                     let r = egui::Rect::from_center_size(area.center(), egui::vec2((ow * e).round(), (oh * e).round()));
@@ -971,7 +1110,7 @@ impl eframe::App for AppSilli {
             if ponteiro.is_some_and(|p| p.y <= 4.0) {
                 self.barra_ate = agora + 2.0;
             }
-            if agora < self.barra_ate {
+            if agora < self.barra_ate || egui::Popup::is_any_open(&ctx) {
                 let r = egui::Area::new(egui::Id::unique("barra_flutuante"))
                     .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 0.0))
                     .show(&ctx, |ui| egui::Frame::popup(ui.style()).show(ui, |ui| self.barra(ui, monitor, monitores, par, &status)));
@@ -983,6 +1122,8 @@ impl eframe::App for AppSilli {
                 ctx.request_repaint_after(Duration::from_millis(250));
             }
         }
-        self.entrada(&ctx, barra_rect, true);
+        let menu_aberto = egui::Popup::is_any_open(&ctx);
+        win::captura(!menu_aberto);
+        self.entrada(&ctx, barra_rect, !menu_aberto);
     }
 }

@@ -260,7 +260,8 @@ impl<'a> Decodificador<'a> {
             let mut d3d_device = None;
             let mut d3d_context = None;
             let mut candidato = std::ptr::null_mut();
-            let forcar_cpu = std::env::var("SILLI_DECODER_CPU").is_ok_and(|valor| valor == "1");
+            let forcar_cpu = crate::config::video_compativel()
+                || std::env::var("SILLI_DECODER_CPU").is_ok_and(|valor| valor == "1");
             let criado = if forcar_cpu {
                 -1
             } else {

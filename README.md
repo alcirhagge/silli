@@ -8,8 +8,13 @@ pelo caminho interno, sem depender da internet nem de servidor de terceiro no me
 - **`silli.exe`** — o app (Windows). A tela inicial mostra o **código** e a **senha** deste PC e um
   campo pra **acessar outro PC** por código. Com senha entra direto; sem senha, a pessoa do outro PC
   **aceita ou recusa** numa janela.
-- **Ponto de encontro** (`crates/ponto`) — servidor leve (UDP 47900) que só sabe "código → endereço" e
-  avisa o PC acessado que alguém quer entrar. Não vê vídeo, teclado nem senha. Roda em Docker.
+- **Descoberta local** — ao conectar por código, o app procura primeiro na mesma subrede IPv4
+  (UDP 47801). Envia até duas consultas por subrede, sem anúncios periódicos. Só o PC com o código
+  procurado responde, diretamente ao solicitante. A sessão mantém o acesso por senha ou aceite e a
+  criptografia.
+- **Ponto de encontro** (`crates/ponto`) — servidor leve (UDP 47900) usado para procurar o PC quando
+  a tentativa local falha. Os anfitriões renovam seus registros para continuarem localizáveis de
+  fora da LAN. O serviço avisa o PC acessado e a sessão segue diretamente entre os dois PCs. Roda em Docker.
 - **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
   ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
 

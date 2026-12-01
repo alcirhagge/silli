@@ -18,12 +18,16 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 pub const MAGIA: [u8; 2] = *b"SP";
 pub const VERSAO: u8 = 2;
 pub const PORTA_PADRAO: u16 = 47900;
+pub const PORTA_LAN: u16 = 47801;
 
 pub const REGISTRA: u8 = 1;
 pub const REGISTRADO: u8 = 2;
 pub const PROCURA: u8 = 3;
 pub const ENCONTRADO: u8 = 4;
 pub const CHAMADA: u8 = 5;
+const PROCURA_LAN: u8 = 6;
+const ENCONTRADO_LAN: u8 = 7;
+const CHAMADA_LAN: u8 = 8;
 
 pub const OK: u8 = 0;
 /// REGISTRADO: o código já pertence a outro PC (outro "dono").
@@ -42,6 +46,9 @@ pub enum Msg {
     Procura { codigo: u32, pedido: u32, locais: Vec<SocketAddrV4> },
     Encontrado { pedido: u32, situacao: u8, chave: [u8; 32], candidatos: Vec<SocketAddrV4> },
     Chamada { codigo: u32, pedido: u32, candidatos: Vec<SocketAddrV4> },
+    ProcuraLan { codigo: u32, pedido: u32 },
+    EncontradoLan { codigo: u32, pedido: u32, chave: [u8; 32] },
+    ChamadaLan { codigo: u32, pedido: u32 },
 }
 
 fn poe_end(v: &mut Vec<u8>, a: &SocketAddrV4) {
@@ -119,6 +126,22 @@ impl Msg {
                 v.extend_from_slice(&pedido.to_le_bytes());
                 poe_lista(&mut v, candidatos);
             }
+            Msg::ProcuraLan { codigo, pedido } => {
+                v[3] = PROCURA_LAN;
+                v.extend_from_slice(&codigo.to_le_bytes());
+                v.extend_from_slice(&pedido.to_le_bytes());
+            }
+            Msg::EncontradoLan { codigo, pedido, chave } => {
+                v[3] = ENCONTRADO_LAN;
+                v.extend_from_slice(&codigo.to_le_bytes());
+                v.extend_from_slice(&pedido.to_le_bytes());
+                v.extend_from_slice(chave);
+            }
+            Msg::ChamadaLan { codigo, pedido } => {
+                v[3] = CHAMADA_LAN;
+                v.extend_from_slice(&codigo.to_le_bytes());
+                v.extend_from_slice(&pedido.to_le_bytes());
+            }
         }
         v
     }
@@ -134,6 +157,13 @@ impl Msg {
             PROCURA => Msg::Procura { codigo: l.u32()?, pedido: l.u32()?, locais: l.lista()? },
             ENCONTRADO => Msg::Encontrado { pedido: l.u32()?, situacao: l.u8()?, chave: l.bytes(32)?.try_into().ok()?, candidatos: l.lista()? },
             CHAMADA => Msg::Chamada { codigo: l.u32()?, pedido: l.u32()?, candidatos: l.lista()? },
+            PROCURA_LAN if b.len() == 12 => Msg::ProcuraLan { codigo: l.u32()?, pedido: l.u32()? },
+            ENCONTRADO_LAN if b.len() == 44 => Msg::EncontradoLan {
+                codigo: l.u32()?,
+                pedido: l.u32()?,
+                chave: l.bytes(32)?.try_into().ok()?,
+            },
+            CHAMADA_LAN if b.len() == 12 => Msg::ChamadaLan { codigo: l.u32()?, pedido: l.u32()? },
             _ => return None,
         })
     }
@@ -180,6 +210,9 @@ mod testes {
             Msg::Procura { codigo: 999_999_999, pedido: 42, locais: vec![] },
             Msg::Encontrado { pedido: 42, situacao: OK, chave: [5; 32], candidatos: vec![a("10.0.0.1:1")] },
             Msg::Chamada { codigo: 1, pedido: 2, candidatos: vec![a("1.2.3.4:5")] },
+            Msg::ProcuraLan { codigo: 123_456_789, pedido: 42 },
+            Msg::EncontradoLan { codigo: 123_456_789, pedido: 42, chave: [5; 32] },
+            Msg::ChamadaLan { codigo: 123_456_789, pedido: 42 },
         ];
         for m in ms {
             assert_eq!(Msg::le(&m.bytes()), Some(m));

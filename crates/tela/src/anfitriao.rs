@@ -11,12 +11,12 @@ use crate::util::{abre, candidato_local, ms, resolve};
 use crate::captura_dxgi::{self, Capturador, QuadroCapturado};
 use crate::libav::{Codificador, Libav};
 use crate::win;
-use silli_ponto::{Msg, EM_USO, OK};
+use silli_ponto::{Msg, EM_USO, OK, PORTA_LAN};
 use silli_transporte::emissor::{ConfigEmissor, Emissor};
 use silli_transporte::relogio::{agora_us, percentil};
 use std::collections::{HashSet, VecDeque};
 use std::io;
-use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,7 +44,8 @@ fn inicia_video<'a>(lib: &'a Libav, cfg: &CfgCaptura, monitor: u32) -> io::Resul
         let fps = if nome == "x264" { cfg.fps.min(30) } else { cfg.fps };
         let device = cap.device();
         let contexto = cap.contexto();
-        let d3d11 = matches!(nome, "amf" | "nvenc").then_some((&device, &contexto));
+        let d3d11 = (!crate::config::video_compativel() && matches!(nome, "amf" | "nvenc"))
+            .then_some((&device, &contexto));
         let mut enc = match Codificador::novo(lib, cfg.codec, nome, w, h, fps, cfg.mbps, cfg.fatias, d3d11) {
             Ok(e) => e,
             Err(e) => { eprintln!("  encoder {nome}: {e}"); continue; }
@@ -383,13 +384,13 @@ fn manda_resposta(em: &mut Emissor, r: u8) {
 }
 
 /// Faz o aperto de mão. Some(nome de quem entrou) com a cifra já ligada; None = não entrou.
-pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str, estado: &Arc<Mutex<EstadoAnfitriao>>, falhas: &Falhas, aceitar_tudo: bool) -> io::Result<Option<String>> {
+pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str, estado: &Arc<Mutex<EstadoAnfitriao>>, falhas: &Falhas, aceitar_tudo: bool, prazo: Duration) -> io::Result<Option<String>> {
     let par = em.par();
     let d = aperto::desafio(id, codigo, &aperto::meu_nome());
     let inicio = Instant::now();
     let mut ultimo = None::<Instant>;
     let pedido = loop {
-        if inicio.elapsed() > Duration::from_secs(8) {
+        if inicio.elapsed() > prazo {
             registro::anota(par, "?", "-", "não respondeu ao desafio");
             return Ok(None);
         }
@@ -499,6 +500,14 @@ pub struct EstadoAnfitriao {
 
 /// Fica pra sempre: registra o código a cada 5 s e atende cada CHAMADA (uma sessão por vez).
 pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptura, aceitar_tudo: bool) {
+    let (sock, lan_ativa) = match UdpSocket::bind(("0.0.0.0", PORTA_LAN)) {
+        Ok(sock) => (sock, true),
+        Err(e) => {
+            eprintln!("anfitrião: descoberta LAN indisponível em UDP {PORTA_LAN}: {e}");
+            let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
+            (sock, false)
+        }
+    };
     let atualiza = |f: &dyn Fn(&mut EstadoAnfitriao)| {
         if let Ok(mut e) = estado.lock() {
             f(&mut e);
@@ -507,39 +516,78 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
     atualiza(&|e| {
         e.codigo = cfg.codigo;
         e.senha = cfg.senha.clone();
-        e.situacao = "procurando o ponto de encontro…".into();
+        e.situacao = if lan_ativa { "pronto na rede local" } else { "procurando o ponto de encontro…" }.into();
     });
     let chave = Identidade::de_semente(cfg.identidade).publica();
-    let pontos: Vec<SocketAddr> = cfg.pontos.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
-    let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
+    let (tx_pontos, rx_pontos) = std::sync::mpsc::channel();
+    let pontos_cfg = cfg.pontos.clone();
+    std::thread::spawn(move || {
+        let pontos: Vec<SocketAddr> = pontos_cfg.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
+        let _ = tx_pontos.send(pontos);
+    });
+    let mut pontos = Vec::new();
     let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
     let porta = sock.local_addr().map(|a| a.port()).unwrap_or(0);
     let mut ultimo_registro: Option<Instant> = None;
     let mut ultima_resposta: Option<Instant> = None;
     let mut atendidos: HashSet<u32> = HashSet::new();
+    let mut redes = crate::lan::SubRedes::locais();
+    let mut oferta_lan: Option<(SocketAddr, u32, Instant)> = None;
+    let mut ultima_oferta: Option<Instant> = None;
     let ocupado = Arc::new(AtomicBool::new(false));
     let falhas: Falhas = Arc::default();
     let mut buf = [0u8; 1500];
 
     loop {
+        if let Ok(resolvidos) = rx_pontos.try_recv() {
+            pontos = resolvidos;
+            ultimo_registro = None;
+        }
         // A cada 5 s: além de manter o código no ar, isso mantém aberto o caminho no NAT por onde a
         // CHAMADA chega. Medido em 05/11: o NAT da rede esqueceu o caminho em menos de ~12 s.
         if ultimo_registro.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+            if ultimo_registro.is_some() && lan_ativa {
+                redes = crate::lan::SubRedes::locais();
+            }
             for p in &pontos {
                 let locais = candidato_local(*p, porta);
                 let _ = sock.send_to(&Msg::Registra { codigo: cfg.codigo, dono: cfg.dono, chave, locais }.bytes(), p);
             }
             ultimo_registro = Some(Instant::now());
-            if ultima_resposta.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) || pontos.is_empty() {
-                atualiza(&|e| e.situacao = "sem contato com o ponto de encontro (código indisponível)".into());
+            if !ocupado.load(Ordering::Relaxed) && (ultima_resposta.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) || pontos.is_empty()) {
+                atualiza(&|e| e.situacao = if lan_ativa { "pronto na rede local" } else { "sem contato com o ponto de encontro" }.into());
             }
         }
         let Ok((n, de)) = sock.recv_from(&mut buf) else { continue };
-        if !pontos.contains(&de) {
-            continue;
-        }
-        match Msg::le(&buf[..n]) {
-            Some(Msg::Registrado { situacao: OK, publico }) => {
+        let (lista, local) = match Msg::le(&buf[..n]) {
+            Some(Msg::ProcuraLan { codigo, pedido })
+                if lan_ativa && codigo == cfg.codigo && redes.contem_par(de)
+                    && !ocupado.load(Ordering::Relaxed) =>
+            {
+                let mesma = oferta_lan.is_some_and(|(par, id, t)| {
+                    par == de && id == pedido && t.elapsed() < crate::lan::ESPERA
+                });
+                let disponivel = oferta_lan.is_none_or(|(_, _, t)| t.elapsed() >= crate::lan::ESPERA);
+                if (mesma || disponivel) && ultima_oferta.is_none_or(|t| t.elapsed() >= crate::lan::REPETE / 2) {
+                    let agora = Instant::now();
+                    if !mesma {
+                        oferta_lan = Some((de, pedido, agora));
+                    }
+                    ultima_oferta = Some(agora);
+                    let _ = sock.send_to(&Msg::EncontradoLan { codigo, pedido, chave }.bytes(), de);
+                }
+                continue;
+            }
+            Some(Msg::ChamadaLan { codigo, pedido })
+                if lan_ativa && codigo == cfg.codigo
+                    && oferta_lan.is_some_and(|(par, id, t)| {
+                        par == de && id == pedido && t.elapsed() < crate::lan::ESPERA
+                    }) =>
+            {
+                oferta_lan = None;
+                (vec![de], true)
+            }
+            Some(Msg::Registrado { situacao: OK, publico }) if pontos.contains(&de) => {
                 if ultima_resposta.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                     println!("anfitrião: código {} registrado (o ponto me vê como {publico})", silli_ponto::formata_codigo(cfg.codigo));
                 }
@@ -547,54 +595,60 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
                 if !ocupado.load(Ordering::Relaxed) {
                     atualiza(&|e| e.situacao = "pronto pra receber acesso".into());
                 }
+                continue;
             }
-            Some(Msg::Registrado { situacao: EM_USO, .. }) => {
+            Some(Msg::Registrado { situacao: EM_USO, .. }) if pontos.contains(&de) => {
                 // Código de outro PC: sorteia outro e registra de novo.
                 cfg.codigo = crate::config::gera_codigo();
                 let _ = cfg.salva();
                 let c = cfg.codigo;
                 atualiza(&|e| e.codigo = c);
                 ultimo_registro = None;
+                continue;
             }
-            Some(Msg::Chamada { codigo, pedido, candidatos }) if codigo == cfg.codigo => {
-                if !atendidos.insert(pedido) || ocupado.load(Ordering::Relaxed) {
+            Some(Msg::Chamada { codigo, pedido, candidatos }) if pontos.contains(&de) && codigo == cfg.codigo => {
+                if ocupado.load(Ordering::Relaxed) || !atendidos.insert(pedido) {
                     continue;
                 }
-                let lista: Vec<SocketAddr> = candidatos.iter().map(|a: &SocketAddrV4| SocketAddr::V4(*a)).collect();
-                println!("anfitrião: chamada (pedido {pedido}) — tentando {lista:?}");
-                ocupado.store(true, Ordering::Relaxed);
-                let (estado2, ocupado2, cap2, senha, cod, semente, falhas2) = (estado.clone(), ocupado.clone(), cap.clone(), cfg.senha.clone(), cfg.codigo, cfg.identidade, falhas.clone());
-                std::thread::spawn(move || {
-                    let marca = |s: String, quem: Option<(SocketAddr, String)>| {
-                        if let Ok(mut e) = estado2.lock() {
-                            e.situacao = s;
-                            e.em_sessao = quem;
-                        }
-                    };
-                    let r = (|| -> io::Result<()> {
-                        let s = abre(SocketAddr::from(([0, 0, 0, 0], 0)), 4 << 20, 256 << 10)?;
-                        let mut em = Emissor::conecta_algum(s, &lista, config_emissor(cap2.mbps), Duration::from_secs(6))?;
-                        let par = em.par();
-                        marca(format!("{par} está tentando entrar…"), None);
-                        let id = Identidade::de_semente(semente);
-                        let Some(nome) = aperto_de_mao(&mut em, &id, cod, &senha, &estado2, &falhas2, aceitar_tudo)? else {
-                            return Ok(());
-                        };
-                        let parar = estado2.lock().unwrap().encerrar.clone();
-                        parar.store(false, Ordering::Relaxed);
-                        marca(format!("{nome} ({par}) está acessando este PC"), Some((par, nome.clone())));
-                        let r = sessao(em, cap2, 0, 0.0, &parar);
-                        registro::anota(par, &nome, "-", "saiu");
-                        r
-                    })();
-                    if let Err(e) = r {
-                        println!("anfitrião: sessão terminou com erro: {e}");
-                    }
-                    marca("pronto pra receber acesso".into(), None);
-                    ocupado2.store(false, Ordering::Relaxed);
-                });
+                println!("anfitrião: chamada (pedido {pedido}) — tentando {candidatos:?}");
+                (candidatos.into_iter().map(SocketAddr::V4).collect(), false)
             }
-            _ => {}
+            _ => continue,
+        };
+        if ocupado.swap(true, Ordering::Relaxed) {
+            continue;
         }
+        let (estado2, ocupado2, cap2, senha, cod, semente, falhas2) = (estado.clone(), ocupado.clone(), cap.clone(), cfg.senha.clone(), cfg.codigo, cfg.identidade, falhas.clone());
+        std::thread::spawn(move || {
+            let marca = |s: String, quem: Option<(SocketAddr, String)>| {
+                if let Ok(mut e) = estado2.lock() {
+                    e.situacao = s;
+                    e.em_sessao = quem;
+                }
+            };
+            let r = (|| -> io::Result<()> {
+                let s = abre(SocketAddr::from(([0, 0, 0, 0], 0)), 4 << 20, 256 << 10)?;
+                let prazo_rede = if local { Duration::from_millis(400) } else { Duration::from_secs(6) };
+                let prazo_aperto = if local { Duration::from_millis(700) } else { Duration::from_secs(8) };
+                let mut em = Emissor::conecta_algum(s, &lista, config_emissor(cap2.mbps), prazo_rede)?;
+                let par = em.par();
+                marca(format!("{par} está tentando entrar…"), None);
+                let id = Identidade::de_semente(semente);
+                let Some(nome) = aperto_de_mao(&mut em, &id, cod, &senha, &estado2, &falhas2, aceitar_tudo, prazo_aperto)? else {
+                    return Ok(());
+                };
+                let parar = estado2.lock().unwrap().encerrar.clone();
+                parar.store(false, Ordering::Relaxed);
+                marca(format!("{nome} ({par}) está acessando este PC"), Some((par, nome.clone())));
+                let r = sessao(em, cap2, 0, 0.0, &parar);
+                registro::anota(par, &nome, "-", "saiu");
+                r
+            })();
+            if let Err(e) = r {
+                println!("anfitrião: sessão terminou com erro: {e}");
+            }
+            marca("pronto pra receber acesso".into(), None);
+            ocupado2.store(false, Ordering::Relaxed);
+        });
     }
 }
