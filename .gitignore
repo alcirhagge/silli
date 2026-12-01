@@ -1,2 +1,8 @@
 /target
 /ferramentas
+# Binários e saídas do instalador (gerados ou baixados fora do git)
+/installer/output
+/installer/payload/*.exe
+/installer/payload/*.dll
+/installer/payload/*.tar.gz
+/installer/publicar-*.cmd

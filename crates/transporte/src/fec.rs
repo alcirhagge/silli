@@ -13,11 +13,14 @@ pub fn reparo_para(k: usize, fec: f64) -> usize {
 /// Devolve (originais, reparo). Cada pedaço tem exatamente PEDACO bytes.
 pub fn fatia(quadro: &[u8], fec: f64) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
     let k = quadro.len().div_ceil(PEDACO).max(1);
-    let mut originais: Vec<Vec<u8>> = quadro.chunks(PEDACO).map(|c| {
-        let mut v = c.to_vec();
-        v.resize(PEDACO, 0);
-        v
-    }).collect();
+    let mut originais: Vec<Vec<u8>> = quadro
+        .chunks(PEDACO)
+        .map(|c| {
+            let mut v = c.to_vec();
+            v.resize(PEDACO, 0);
+            v
+        })
+        .collect();
     if originais.is_empty() {
         originais.push(vec![0; PEDACO]);
     }
@@ -37,7 +40,10 @@ pub fn recupera(originais: &mut [Option<Vec<u8>>], m: usize, reparo: &[(usize, V
     if presentes + reparo.len() < k {
         return false;
     }
-    let orig_iter = originais.iter().enumerate().filter_map(|(i, o)| o.as_ref().map(|v| (i, v)));
+    let orig_iter = originais
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| o.as_ref().map(|v| (i, v)));
     let rep_iter = reparo.iter().map(|(i, v)| (*i, v));
     match reed_solomon_simd::decode(k, m, orig_iter, rep_iter) {
         Ok(restaurados) => {
@@ -72,7 +78,12 @@ mod testes {
         }
         let rep_chegou: Vec<(usize, Vec<u8>)> = rep.iter().cloned().enumerate().collect();
         assert!(recupera(&mut chegou, rep.len(), &rep_chegou));
-        let junto: Vec<u8> = chegou.into_iter().flatten().flatten().take(q.len()).collect();
+        let junto: Vec<u8> = chegou
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(q.len())
+            .collect();
         assert_eq!(junto, q);
     }
 

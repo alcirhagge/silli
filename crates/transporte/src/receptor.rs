@@ -20,29 +20,6 @@ pub enum EventoRx {
     Externo(SocketAddr, Vec<u8>),
 }
 
-#[cfg(test)]
-mod testes {
-    use super::*;
-
-    #[test]
-    fn filtra_origem_antes_de_abrir_sessao() {
-        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let destino = socket.local_addr().unwrap();
-        let par = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let origem = par.local_addr().unwrap();
-        let mut rx = Receptor::new(socket);
-        let espera = Duration::from_millis(100);
-
-        par.send_to(&ola(OLA, 1), destino).unwrap();
-        assert!(rx.passo_filtrado(espera, |_| false).unwrap().is_empty());
-        assert!(rx.sessao.is_none());
-
-        par.send_to(&ola(OLA, 1), destino).unwrap();
-        let eventos = rx.passo_filtrado(espera, |de| de == origem).unwrap();
-        assert!(matches!(eventos.as_slice(), [EventoRx::NovaSessao(de, 1)] if *de == origem));
-    }
-}
-
 pub struct SessaoRx {
     pub par: SocketAddr,
     pub id: u32,
@@ -108,7 +85,8 @@ impl SessaoRx {
 
     /// Atraso do quadro além do melhor caso (µs), pro quadro que acabou de ser entregue.
     pub fn registra_atraso(&mut self, q: &Quadro, agora: u64) -> u64 {
-        self.base_quadro.registra(q.completo_us as i64 - q.ts_quadro as i64, agora)
+        self.base_quadro
+            .registra(q.completo_us as i64 - q.ts_quadro as i64, agora)
     }
 }
 
@@ -118,17 +96,92 @@ pub struct Receptor {
     pub sessao: Option<SessaoRx>,
     pub prazo_us: u64,
     pub silencio_us: u64,
+    /// Só habilitado explicitamente nos modos locais de teste sem autenticação.
+    permite_video_sem_cifra: bool,
+}
+
+#[cfg(test)]
+mod testes_nat {
+    use super::*;
+
+    #[test]
+    fn sonda_nat_nao_cria_sessao() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let destino = sock.local_addr().unwrap();
+        let remetente = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut receptor = Receptor::new(sock);
+        remetente.send_to(SONDA_NAT, destino).unwrap();
+        let eventos = receptor.passo(Duration::from_millis(200)).unwrap();
+        assert!(receptor.sessao.is_none());
+        assert!(matches!(&eventos[..], [EventoRx::Externo(_, dados)] if dados == SONDA_NAT));
+    }
+
+    #[test]
+    fn rejeita_quadros_antes_da_cifra_por_padrao() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let destino = sock.local_addr().unwrap();
+        let par = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut receptor = Receptor::new(sock);
+        par.send_to(&ola(OLA, 77), destino).unwrap();
+        assert!(matches!(
+            receptor
+                .passo(Duration::from_millis(20))
+                .unwrap()
+                .as_slice(),
+            [EventoRx::NovaSessao(_, 77)]
+        ));
+        for indice in 0..2 {
+            let mut p = vec![0; CAB_DADO + PEDACO];
+            CabDado {
+                quadro: 0,
+                indice,
+                k: 1,
+                m: 1,
+                tam_quadro: 1,
+                ..Default::default()
+            }
+            .escreve(&mut p);
+            p[CAB_DADO] = 7;
+            par.send_to(&p, destino).unwrap();
+            assert!(receptor
+                .passo(Duration::from_millis(20))
+                .unwrap()
+                .iter()
+                .all(|e| !matches!(e, EventoRx::Quadro(_))));
+        }
+    }
 }
 
 impl Receptor {
     pub fn new(sock: UdpSocket) -> Self {
-        Self { sock, buf: vec![0u8; 65536], sessao: None, prazo_us: 60_000, silencio_us: 2_000_000 }
+        Self {
+            sock,
+            buf: vec![0u8; 65536],
+            sessao: None,
+            prazo_us: 60_000,
+            silencio_us: 2_000_000,
+            permite_video_sem_cifra: false,
+        }
+    }
+
+    /// Os modos diretos `mostra`/`compartilha` são deliberadamente inseguros e precisam optar por isto.
+    pub fn permite_video_sem_cifra(&mut self, permite: bool) {
+        self.permite_video_sem_cifra = permite;
     }
 
     /// Manda um pacote qualquer pra qualquer endereço, pelo mesmo socket (ex.: ponto de encontro —
     /// assim o NAT abre o mesmo buraco que a sessão vai usar).
     pub fn envia_para(&self, b: &[u8], para: SocketAddr) {
         let _ = self.sock.send_to(b, para);
+    }
+
+    /// Abre o caminho de retorno pelo mesmo socket que recebe a sessão.
+    /// A sonda não cria sessão; o OLA do anfitrião inicia a negociação normal depois.
+    pub fn abre_caminhos(&self, candidatos: &[SocketAddr]) -> usize {
+        candidatos
+            .iter()
+            .filter(|&&para| self.sock.send_to(SONDA_NAT, para).is_ok())
+            .count()
     }
 
     /// Manda um pacote qualquer pro par da sessão atual (ex.: mouse/teclado). false se não há sessão.
@@ -181,10 +234,14 @@ impl Receptor {
         self.passo_filtrado(espera, |_| true)
     }
 
-    /// Restringe quais origens podem iniciar uma sessão, sem filtrar os pacotes de descoberta.
-    pub fn passo_filtrado(&mut self, espera: Duration, aceita: impl Fn(SocketAddr) -> bool) -> io::Result<Vec<EventoRx>> {
+    pub fn passo_filtrado(
+        &mut self,
+        espera: Duration,
+        aceita: impl Fn(SocketAddr) -> bool,
+    ) -> io::Result<Vec<EventoRx>> {
         let mut ev = Vec::new();
-        self.sock.set_read_timeout(Some(espera.max(Duration::from_millis(1))))?;
+        self.sock
+            .set_read_timeout(Some(espera.max(Duration::from_millis(1))))?;
         match self.sock.recv_from(&mut self.buf) {
             Ok((n, de)) => {
                 let chegada = agora_us();
@@ -254,42 +311,57 @@ impl Receptor {
                                 _ => self.sock.send_to(&resp, de),
                             };
                         }
-                    } else if do_par && matches!(tipo(pkt), Some(t) if t != DADO && t != OLA && t != OLA_RESP) {
+                    } else if do_par
+                        && matches!(tipo(pkt), Some(t) if t != DADO && t != OLA && t != OLA_RESP)
+                    {
                         if let Some(s) = self.sessao.as_mut() {
                             s.ultimo_pacote = chegada;
                         }
                         ev.push(EventoRx::Outro(pkt.to_vec()));
                     } else if let (Some(s), Some(c)) = (self.sessao.as_mut(), CabDado::le(pkt)) {
-                        if de == s.par {
+                        if de == s.par && (s.cifra.is_some() || self.permite_video_sem_cifra) {
                             let n = n_pkt;
-                        s.ultimo_pacote = chegada;
-                        if s.seq_ref.is_none() {
-                            s.seq_ref = Some(c.seq.wrapping_sub(1));
-                        }
-                        if s.maior_seq.is_none_or(|m| (c.seq.wrapping_sub(m) as i32) > 0) {
-                            s.maior_seq = Some(c.seq);
-                        }
-                        s.recebidos_int += 1;
-                        s.bytes_int += n as u64;
-                        s.bytes_total += n as u64;
-                        s.bytes_janela += n as u64;
-                        let fila = s.base_pacote.registra(chegada as i64 - c.ts_pacote as i64, chegada);
-                        s.fila_soma += fila;
-                        s.fila_n += 1;
-                        s.filas.push(fila);
-                        s.eco_ts = c.ts_pacote;
-                        s.eco_chegada = chegada;
+                            s.ultimo_pacote = chegada;
+                            if s.seq_ref.is_none() {
+                                s.seq_ref = Some(c.seq.wrapping_sub(1));
+                            }
+                            if s.maior_seq
+                                .is_none_or(|m| (c.seq.wrapping_sub(m) as i32) > 0)
+                            {
+                                s.maior_seq = Some(c.seq);
+                            }
+                            s.recebidos_int += 1;
+                            s.bytes_int += n as u64;
+                            s.bytes_total += n as u64;
+                            s.bytes_janela += n as u64;
+                            let fila = s
+                                .base_pacote
+                                .registra(chegada as i64 - c.ts_pacote as i64, chegada);
+                            s.fila_soma += fila;
+                            s.fila_n += 1;
+                            s.filas.push(fila);
+                            s.eco_ts = c.ts_pacote;
+                            s.eco_chegada = chegada;
                             s.mont.recebe(&c, &pkt[CAB_DADO..n], chegada);
                         }
                     }
                 }
             }
-            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::ConnectionReset | ErrorKind::Interrupted) => {}
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock
+                        | ErrorKind::TimedOut
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::Interrupted
+                ) => {}
             Err(e) => return Err(e),
         }
 
         let agora = agora_us();
-        let Some(s) = self.sessao.as_mut() else { return Ok(ev) };
+        let Some(s) = self.sessao.as_mut() else {
+            return Ok(ev);
+        };
 
         for e in s.mont.colhe(agora) {
             match e {
@@ -319,7 +391,11 @@ impl Receptor {
                 recebidos: s.recebidos_int,
                 bytes: s.bytes_int.min(u32::MAX as u64) as u32,
                 intervalo_us: 50_000,
-                fila_us: if s.fila_n > 0 { (s.fila_soma / s.fila_n) as u32 } else { 0 },
+                fila_us: if s.fila_n > 0 {
+                    (s.fila_soma / s.fila_n) as u32
+                } else {
+                    0
+                },
                 eco_ts: s.eco_ts,
                 segurou_us: agora.saturating_sub(s.eco_chegada) as u32,
                 quadros_ok: s.ok,

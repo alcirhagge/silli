@@ -54,7 +54,14 @@ mod testes {
 
     #[test]
     fn ida_e_volta() {
-        let c = CabQuadro { codec: Codec::Hevc, chave: true, largura: 1920, altura: 1080, monitor: 1, monitores: 2 };
+        let c = CabQuadro {
+            codec: Codec::Hevc,
+            chave: true,
+            largura: 1920,
+            altura: 1080,
+            monitor: 1,
+            monitores: 2,
+        };
         let v = embala(c, &[1, 2, 3]);
         let (c2, d) = desembala(&v).unwrap();
         assert_eq!(c2, c);

@@ -14,12 +14,20 @@ use std::collections::VecDeque;
 pub enum Ev {
     /// Posição absoluta em pixels da imagem de origem.
     Move { x: u16, y: u16 },
+    /// Movimento relativo do mouse, usado com o cursor capturado em jogos.
+    MoveRel { dx: i16, dy: i16 },
     /// 0 = esquerdo, 1 = direito, 2 = meio.
     Botao { botao: u8, desce: bool },
     /// Em unidades do Windows (120 = 1 "dente" da roda).
     Roda { dy: i16, dx: i16 },
     /// Código de varredura físico (independe do layout) + se é tecla estendida.
-    Tecla { scan: u16, estendida: bool, desce: bool },
+    Tecla {
+        scan: u16,
+        estendida: bool,
+        desce: bool,
+    },
+    /// Unidade UTF-16 enviada por métodos de entrada Unicode do Windows (VK_PACKET).
+    Texto { utf16: u16, desce: bool },
     /// Comando pro PC acessado (ver `CMD_*`).
     Controle { cmd: u8, arg: u16 },
 }
@@ -28,6 +36,15 @@ pub enum Ev {
 pub const CMD_MONITOR: u8 = 1;
 /// Quem vê encerrou a sessão.
 pub const CMD_DESCONECTAR: u8 = 2;
+/// Áudio: bit 0 = transmitir; bit 1 = silenciar temporariamente a saída do PC acessado.
+pub const CMD_AUDIO: u8 = 3;
+/// Sequência de segurança do Windows, via serviço e respeitando a política local.
+pub const CMD_CTRL_ALT_DEL: u8 = 4;
+/// Solicita o estado da entrega de mouse e teclado ao anfitrião.
+pub const CMD_DIAGNOSTICO_ENTRADA: u8 = 5;
+
+const LIMITE_PENDENTES: usize = 4096;
+const RESERVA_CONTROLES: usize = 128;
 
 const MAX_POR_PACOTE: usize = 120;
 
@@ -40,6 +57,11 @@ impl Ev {
                 b[2..4].copy_from_slice(&x.to_le_bytes());
                 b[4..6].copy_from_slice(&y.to_le_bytes());
             }
+            Ev::MoveRel { dx, dy } => {
+                b[0] = 7;
+                b[2..4].copy_from_slice(&dx.to_le_bytes());
+                b[4..6].copy_from_slice(&dy.to_le_bytes());
+            }
             Ev::Botao { botao, desce } => {
                 b[0] = 2;
                 b[1] = desce as u8;
@@ -50,7 +72,11 @@ impl Ev {
                 b[2..4].copy_from_slice(&dy.to_le_bytes());
                 b[4..6].copy_from_slice(&dx.to_le_bytes());
             }
-            Ev::Tecla { scan, estendida, desce } => {
+            Ev::Tecla {
+                scan,
+                estendida,
+                desce,
+            } => {
                 b[0] = 4;
                 b[1] = desce as u8 | (estendida as u8) << 1;
                 b[2..4].copy_from_slice(&scan.to_le_bytes());
@@ -60,6 +86,11 @@ impl Ev {
                 b[1] = cmd;
                 b[2..4].copy_from_slice(&arg.to_le_bytes());
             }
+            Ev::Texto { utf16, desce } => {
+                b[0] = 6;
+                b[1] = desce as u8;
+                b[2..4].copy_from_slice(&utf16.to_le_bytes());
+            }
         }
         b
     }
@@ -68,10 +99,31 @@ impl Ev {
         let u = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
         Some(match b[0] {
             1 => Ev::Move { x: u(2), y: u(4) },
-            2 => Ev::Botao { botao: b[2], desce: b[1] & 1 != 0 },
-            3 => Ev::Roda { dy: u(2) as i16, dx: u(4) as i16 },
-            4 => Ev::Tecla { scan: u(2), estendida: b[1] & 2 != 0, desce: b[1] & 1 != 0 },
-            5 => Ev::Controle { cmd: b[1], arg: u(2) },
+            7 => Ev::MoveRel {
+                dx: u(2) as i16,
+                dy: u(4) as i16,
+            },
+            2 => Ev::Botao {
+                botao: b[2],
+                desce: b[1] & 1 != 0,
+            },
+            3 => Ev::Roda {
+                dy: u(2) as i16,
+                dx: u(4) as i16,
+            },
+            4 => Ev::Tecla {
+                scan: u(2),
+                estendida: b[1] & 2 != 0,
+                desce: b[1] & 1 != 0,
+            },
+            5 => Ev::Controle {
+                cmd: b[1],
+                arg: u(2),
+            },
+            6 => Ev::Texto {
+                utf16: u(2),
+                desce: b[1] & 1 != 0,
+            },
             _ => return None,
         })
     }
@@ -100,7 +152,9 @@ pub fn le_entrada(b: &[u8]) -> Option<(u32, Vec<Ev>)> {
     if b.len() < 9 + n * 8 {
         return None;
     }
-    let evs = (0..n).filter_map(|i| Ev::de(&b[9 + i * 8..9 + i * 8 + 8])).collect();
+    let evs = (0..n)
+        .filter_map(|i| Ev::de(&b[9 + i * 8..9 + i * 8 + 8]))
+        .collect();
     Some((seq, evs))
 }
 
@@ -111,7 +165,8 @@ pub fn pacote_ack(seq: u32) -> Vec<u8> {
 }
 
 pub fn le_ack(b: &[u8]) -> Option<u32> {
-    (tipo(b)? == ACK_ENTRADA && b.len() >= 8).then(|| u32::from_le_bytes(b[4..8].try_into().unwrap()))
+    (tipo(b)? == ACK_ENTRADA && b.len() >= 8)
+        .then(|| u32::from_le_bytes(b[4..8].try_into().unwrap()))
 }
 
 /// Lado que envia (escritório).
@@ -120,23 +175,38 @@ pub struct CanalEnvio {
     pendentes: VecDeque<(u32, Ev)>,
     tem_novo: bool,
     ultimo_envio_us: u64,
+    saturado: bool,
 }
 
 impl Default for CanalEnvio {
     fn default() -> Self {
-        Self { proximo: 1, pendentes: VecDeque::new(), tem_novo: false, ultimo_envio_us: 0 }
+        Self {
+            proximo: 1,
+            pendentes: VecDeque::new(),
+            tem_novo: false,
+            ultimo_envio_us: 0,
+            saturado: false,
+        }
     }
 }
 
 impl CanalEnvio {
     pub fn empurra(&mut self, ev: Ev) {
+        let movimento = matches!(ev, Ev::Move { .. } | Ev::MoveRel { .. });
+        if movimento && self.pendentes.len() >= LIMITE_PENDENTES - RESERVA_CONTROLES {
+            return;
+        }
+        if self.pendentes.len() >= LIMITE_PENDENTES {
+            self.saturado = true;
+            return;
+        }
         self.pendentes.push_back((self.proximo, ev));
         self.proximo = self.proximo.wrapping_add(1);
         self.tem_novo = true;
-        // Proteção: se o outro lado sumiu, não acumula pra sempre (descarta movimentos velhos primeiro).
-        while self.pendentes.len() > 4096 {
-            self.pendentes.pop_front();
-        }
+    }
+
+    pub fn saturou(&self) -> bool {
+        self.saturado
     }
 
     /// Pacote a enviar agora, se houver: sempre que chegou evento novo, ou repetição a cada 25 ms.
@@ -150,7 +220,12 @@ impl CanalEnvio {
         self.tem_novo = false;
         self.ultimo_envio_us = agora_us;
         let seq0 = self.pendentes[0].0;
-        let evs: Vec<Ev> = self.pendentes.iter().take(MAX_POR_PACOTE).map(|(_, e)| *e).collect();
+        let evs: Vec<Ev> = self
+            .pendentes
+            .iter()
+            .take(MAX_POR_PACOTE)
+            .map(|(_, e)| *e)
+            .collect();
         Some(pacote_entrada(seq0, &evs))
     }
 
@@ -194,13 +269,71 @@ mod testes {
     use super::*;
 
     #[test]
+    fn excesso_de_movimentos_preserva_sequencia_e_clique() {
+        let mut tx = CanalEnvio::default();
+        let mut rx = CanalRecebe::default();
+        tx.empurra(Ev::Move { x: 1, y: 1 });
+        let (seq, evs) = le_entrada(&tx.pacote(0).unwrap()).unwrap();
+        let (_, ack) = rx.recebe(seq, &evs);
+        tx.confirma(ack);
+
+        for _ in 0..LIMITE_PENDENTES * 2 {
+            tx.empurra(Ev::Move { x: 2, y: 2 });
+        }
+        let clique = Ev::Botao {
+            botao: 0,
+            desce: false,
+        };
+        tx.empurra(clique);
+        assert!(!tx.saturou());
+        let mut recebido = Vec::new();
+        let mut tempo = 25_000;
+        while let Some(pacote) = tx.pacote(tempo) {
+            let (seq, evs) = le_entrada(&pacote).unwrap();
+            let (novos, ack) = rx.recebe(seq, &evs);
+            assert!(!novos.is_empty());
+            recebido.extend(novos);
+            tx.confirma(ack);
+            tempo += 25_000;
+        }
+        assert_eq!(recebido.len(), LIMITE_PENDENTES - RESERVA_CONTROLES + 1);
+        assert_eq!(recebido.last(), Some(&clique));
+    }
+
+    #[test]
     fn eventos_ida_e_volta() {
         let evs = vec![
             Ev::Move { x: 1919, y: 1079 },
-            Ev::Botao { botao: 1, desce: true },
+            Ev::Botao {
+                botao: 1,
+                desce: true,
+            },
             Ev::Roda { dy: -240, dx: 120 },
-            Ev::Tecla { scan: 0x1D, estendida: true, desce: false },
-            Ev::Controle { cmd: CMD_MONITOR, arg: 1 },
+            Ev::Tecla {
+                scan: 0x1D,
+                estendida: true,
+                desce: false,
+            },
+            Ev::Texto {
+                utf16: 0x00E7,
+                desce: true,
+            },
+            Ev::Texto {
+                utf16: 0x00E7,
+                desce: false,
+            },
+            Ev::Texto {
+                utf16: 0xD83D,
+                desce: true,
+            },
+            Ev::Texto {
+                utf16: 0xDE00,
+                desce: true,
+            },
+            Ev::Controle {
+                cmd: CMD_MONITOR,
+                arg: 1,
+            },
         ];
         let p = pacote_entrada(77, &evs);
         assert_eq!(le_entrada(&p), Some((77, evs)));
@@ -211,12 +344,22 @@ mod testes {
     fn confiavel_com_perda_e_repeticao() {
         let mut tx = CanalEnvio::default();
         let mut rx = CanalRecebe::default();
-        tx.empurra(Ev::Botao { botao: 0, desce: true });
-        tx.empurra(Ev::Botao { botao: 0, desce: false });
+        tx.empurra(Ev::Botao {
+            botao: 0,
+            desce: true,
+        });
+        tx.empurra(Ev::Botao {
+            botao: 0,
+            desce: false,
+        });
         let _perdido = tx.pacote(0).unwrap(); // esse pacote some na rede
-        // nada novo: só repete depois de 25 ms
+                                              // nada novo: só repete depois de 25 ms
         assert!(tx.pacote(10_000).is_none());
-        tx.empurra(Ev::Tecla { scan: 0x1E, estendida: false, desce: true });
+        tx.empurra(Ev::Tecla {
+            scan: 0x1E,
+            estendida: false,
+            desce: true,
+        });
         let p = tx.pacote(12_000).unwrap(); // leva os 3 (os 2 perdidos + o novo)
         let (s, evs) = le_entrada(&p).unwrap();
         let (novos, ack) = rx.recebe(s, &evs);

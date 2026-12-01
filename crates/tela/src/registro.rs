@@ -4,9 +4,26 @@
 use std::io::Write;
 use std::net::SocketAddr;
 
+/// Diagnóstico da negociação de rede; nunca recebe senha, chave ou conteúdo da sessão.
+pub fn conexao(evento: &str) {
+    let linha = format!("{} | {evento}\n", agora_texto());
+    let pasta = crate::config::pasta();
+    let _ = std::fs::create_dir_all(&pasta);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(pasta.join("conexao.log"))
+    {
+        let _ = f.write_all(linha.as_bytes());
+    }
+}
+
 /// "2026-11-05 18:15:14Z" sem depender de biblioteca de datas (algoritmo civil de Howard Hinnant).
 pub fn agora_texto() -> String {
-    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
     let (dias, seg) = (s.div_euclid(86_400), s.rem_euclid(86_400));
     let z = dias + 719_468;
     let era = z.div_euclid(146_097);
@@ -17,14 +34,23 @@ pub fn agora_texto() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z", seg / 3600, (seg / 60) % 60, seg % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}Z",
+        seg / 3600,
+        (seg / 60) % 60,
+        seg % 60
+    )
 }
 
 pub fn anota(de: SocketAddr, nome: &str, modo: &str, resultado: &str) {
     let linha = format!("{} | {de} | {nome} | {modo} | {resultado}\n", agora_texto());
     print!("acesso: {linha}");
     let p = crate::config::pasta().join("acessos.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(p)
+    {
         let _ = f.write_all(linha.as_bytes());
     }
 }

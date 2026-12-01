@@ -26,7 +26,14 @@ pub struct ConfigEmissor {
 
 impl Default for ConfigEmissor {
     fn default() -> Self {
-        Self { inicial_bps: 10e6, min_bps: 1e6, max_bps: 100e6, ritmo: 3.0, perda_sim: 0.0, pular_acima_ms: Some(50.0) }
+        Self {
+            inicial_bps: 10e6,
+            min_bps: 1e6,
+            max_bps: 100e6,
+            ritmo: 3.0,
+            perda_sim: 0.0,
+            pular_acima_ms: Some(50.0),
+        }
     }
 }
 
@@ -71,7 +78,12 @@ impl Emissor {
 
     /// Manda OLA pra todos os candidatos ao mesmo tempo (a cada 250 ms) e fica com o primeiro que
     /// responder. Os candidatos vêm do ponto de encontro, endereços internos primeiro.
-    pub fn conecta_algum(sock: UdpSocket, candidatos: &[SocketAddr], cfg: ConfigEmissor, limite: Duration) -> io::Result<Self> {
+    pub fn conecta_algum(
+        sock: UdpSocket,
+        candidatos: &[SocketAddr],
+        cfg: ConfigEmissor,
+        limite: Duration,
+    ) -> io::Result<Self> {
         let sessao = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos())
@@ -98,7 +110,10 @@ impl Emissor {
         }
         let Some(par) = achou else {
             let lista: Vec<String> = candidatos.iter().map(|c| c.to_string()).collect();
-            return Err(io::Error::new(ErrorKind::TimedOut, format!("ninguém respondeu ({})", lista.join(", "))));
+            return Err(io::Error::new(
+                ErrorKind::TimedOut,
+                format!("ninguém respondeu ({})", lista.join(", ")),
+            ));
         };
         sock.set_nonblocking(true)?;
         let agora = agora_us();
@@ -153,8 +168,17 @@ impl Emissor {
         let (k, m) = (orig.len() as u16, rep.len() as u16);
         for (i, p) in orig.iter().chain(rep.iter()).enumerate() {
             let mut b = vec![0u8; CAB_DADO + PEDACO];
-            CabDado { quadro: self.numero, indice: i as u16, k, m, tam_quadro: dados.len() as u32, seq: 0, ts_quadro, ts_pacote: 0 }
-                .escreve(&mut b);
+            CabDado {
+                quadro: self.numero,
+                indice: i as u16,
+                k,
+                m,
+                tam_quadro: dados.len() as u32,
+                seq: 0,
+                ts_quadro,
+                ts_pacote: 0,
+            }
+            .escreve(&mut b);
             b[CAB_DADO..].copy_from_slice(p);
             self.bytes_fila += b.len();
             self.fila.push_back(b);
@@ -231,16 +255,29 @@ impl Emissor {
                         let agora = agora_us();
                         self.ctl.retorno(&r, agora);
                         if r.eco_ts > 0 {
-                            self.rtts.push(agora.saturating_sub(r.eco_ts).saturating_sub(r.segurou_us as u64));
+                            self.rtts.push(
+                                agora
+                                    .saturating_sub(r.eco_ts)
+                                    .saturating_sub(r.segurou_us as u64),
+                            );
                         }
                         self.ultimo_retorno = Some(r);
-                    } else if matches!(tipo(pkt), Some(t) if t != OLA_RESP) && self.outros.len() < 1024 {
+                    } else if matches!(tipo(pkt), Some(t) if t != OLA_RESP)
+                        && self.outros.len() < 1024
+                    {
                         self.outros.push_back(pkt.to_vec());
                     }
                 }
                 Ok(_) => {}
                 Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                Err(e) if matches!(e.kind(), ErrorKind::ConnectionReset | ErrorKind::Interrupted) => continue,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::ConnectionReset | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -279,7 +316,10 @@ impl Emissor {
     pub fn folga_us(&self) -> u64 {
         match self.fila.front() {
             None => u64::MAX,
-            Some(b) => ((b.len() as f64 - self.tokens).max(0.0) / self.taxa_bytes_por_us().max(1e-9)) as u64,
+            Some(b) => {
+                ((b.len() as f64 - self.tokens).max(0.0) / self.taxa_bytes_por_us().max(1e-9))
+                    as u64
+            }
         }
     }
 }

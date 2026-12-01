@@ -1,0 +1,8 @@
+FFmpeg incluído: 8.1.3-34-ga35157abb9, build win64 LGPL shared da BtbN.
+Commit: a35157abb96167fd7308edc92b55408d5bb084b0
+Arquivo oficial: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-11-05-12-48/ffmpeg-n8.1.3-34-ga35157abb9-win64-lgpl-shared-8.1.zip
+SHA-256 do arquivo binário original: 49A2EC2D75366A65D2977E9AE4C3DE49F98EAB1C049F5A055DFBEF86175118BA
+Código-fonte: FFmpeg-source-a35157abb9.tar.gz
+SHA-256 do arquivo de código-fonte: 0DD30EB8ECA5370DC2DAD5F9958D9D7221FA4E8A1D407FD06FBC305C15C9314E
+
+As DLLs são carregadas dinamicamente. Consulte FFmpeg-LICENSE.txt para os termos LGPL.

@@ -8,15 +8,16 @@
 //! `silli desinstalar` desfaz tudo (a configuração em %APPDATA%\Silli fica).
 
 use crate::config::Config;
-use crate::util::acha_arquivo;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const ARQUIVOS: &[&str] = &["avcodec-62.dll", "avutil-60.dll", "swresample-6.dll", "swscale-9.dll"];
+const ARQUIVOS: &[&str] = &["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll"];
 
 fn destino() -> PathBuf {
-    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
+    let pf = std::env::var_os("ProgramFiles")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Program Files"));
     pf.join("Silli")
 }
 
@@ -24,13 +25,42 @@ fn roda(exe: &str, args: &[&str]) -> io::Result<String> {
     let s = Command::new(exe).args(args).output()?;
     let txt = String::from_utf8_lossy(&s.stdout).to_string() + &String::from_utf8_lossy(&s.stderr);
     if !s.status.success() {
-        return Err(io::Error::other(format!("{exe} {}: {}", args.join(" "), txt.trim())));
+        return Err(io::Error::other(format!(
+            "{exe} {}: {}",
+            args.join(" "),
+            txt.trim()
+        )));
     }
     Ok(txt)
 }
 
 fn eh_admin() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
+}
+
+pub fn configura_firewall(alvo: Option<&str>) -> io::Result<()> {
+    if !eh_admin() {
+        return Err(io::Error::other(
+            "execute como Administrador para liberar o Silli no Firewall",
+        ));
+    }
+    let alvo = match alvo {
+        Some(caminho) => PathBuf::from(caminho),
+        None => std::env::current_exe()?,
+    };
+    let resultado = crate::firewall::libera_programa(&alvo).map_err(io::Error::other);
+    if let Some(temp) = std::env::var_os("TEMP").map(PathBuf::from) {
+        let texto = match &resultado {
+            Ok(()) => format!("Regra do Firewall confirmada para {}\r\n", alvo.display()),
+            Err(e) => format!("{e}\r\n"),
+        };
+        let _ = std::fs::write(temp.join("Silli-firewall-repair.txt"), texto);
+    }
+    resultado
+}
+
+pub fn remove_firewall() -> io::Result<()> {
+    crate::firewall::remove_regra().map_err(io::Error::other)
 }
 
 fn atalho(lnk: &Path, alvo: &Path) -> io::Result<()> {
@@ -40,20 +70,29 @@ fn atalho(lnk: &Path, alvo: &Path) -> io::Result<()> {
         alvo.display(),
         alvo.parent().unwrap().display()
     );
-    roda("powershell", &["-NoProfile", "-NonInteractive", "-Command", &ps]).map(|_| ())
+    roda(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", &ps],
+    )
+    .map(|_| ())
 }
 
 fn menu_iniciar() -> PathBuf {
-    let pd = std::env::var_os("ProgramData").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
+    let pd = std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
     pd.join(r"Microsoft\Windows\Start Menu\Programs\Silli.lnk")
 }
 
-pub fn instalar() -> io::Result<()> {
+fn instalar_inner() -> io::Result<Option<String>> {
     if !eh_admin() {
-        return Err(io::Error::other("rode como Administrador (PowerShell → botão direito → Executar como administrador)"));
+        return Err(io::Error::other(
+            "rode como Administrador (PowerShell → botão direito → Executar como administrador)",
+        ));
     }
     let dest = destino();
     let exe_atual = std::env::current_exe()?;
+    crate::servico::para(false)?;
     println!("Instalando o Silli em {}", dest.display());
 
     // Se já está instalado e rodando, para antes de copiar por cima.
@@ -68,25 +107,51 @@ pub fn instalar() -> io::Result<()> {
 
     std::fs::create_dir_all(&dest)?;
     if exe_atual != alvo_exe {
-        std::fs::copy(&exe_atual, &alvo_exe).map_err(|e| io::Error::new(e.kind(), format!("copiando silli.exe: {e}")))?;
+        std::fs::copy(&exe_atual, &alvo_exe)
+            .map_err(|e| io::Error::new(e.kind(), format!("copiando silli.exe: {e}")))?;
     }
     for a in ARQUIVOS {
-        let origem = acha_arquivo(a).ok_or_else(|| io::Error::other(format!("não achei {a} ao lado do silli.exe")))?;
+        let origem = exe_atual.parent().unwrap_or_else(|| Path::new(".")).join(a);
+        if !origem.exists() {
+            return Err(io::Error::other(format!(
+                "não achei {a} ao lado do silli.exe"
+            )));
+        }
         let d = dest.join(a);
         if origem != d {
-            std::fs::copy(&origem, &d).map_err(|e| io::Error::new(e.kind(), format!("copiando {a}: {e}")))?;
+            std::fs::copy(&origem, &d)
+                .map_err(|e| io::Error::new(e.kind(), format!("copiando {a}: {e}")))?;
         }
     }
     println!("  arquivos copiados");
+    let mut avisos = Vec::new();
+    if let Some(aviso) = crate::servico::instala()? {
+        eprintln!("  aviso: {aviso}");
+        avisos.push(aviso);
+    } else {
+        println!("  serviço do Silli instalado; agente ativo e respondendo pelo canal local");
+    }
 
-    let usuario = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
     let tr = format!("\"{}\"", alvo_exe.display());
-    roda("schtasks", &["/Create", "/TN", "Silli", "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/RU", &usuario, "/IT", "/F"])?;
-    println!("  abre sozinho no logon de {usuario}, com privilégio de administrador");
+    // Sem /RU, o Agendador usa a identidade autenticada que executou esta instalação.
+    // Montar DOMAIN\\USERNAME manualmente quebra em contas Microsoft/AzureAD e em mudanças de domínio.
+    roda(
+        "schtasks",
+        &[
+            "/Create", "/TN", "Silli", "/TR", &tr, "/SC", "ONLOGON", "/RL", "HIGHEST", "/IT", "/F",
+        ],
+    )?;
+    println!("  abre sozinho no logon do usuário atual, com privilégio de administrador");
 
-    let _ = roda("netsh", &["advfirewall", "firewall", "delete", "rule", "name=Silli"]);
-    roda("netsh", &["advfirewall", "firewall", "add", "rule", "name=Silli", "dir=in", "action=allow", &format!("program={}", alvo_exe.display()), "enable=yes"])?;
-    println!("  regra de firewall criada");
+    match crate::firewall::libera_programa(&alvo_exe) {
+        Ok(()) => {
+            println!("  regra de firewall criada");
+        }
+        Err(e) => {
+            eprintln!("  aviso: a instalação seguirá sem a regra do Firewall: {e}");
+            avisos.push(format!("A regra do Firewall não foi criada: {e}"));
+        }
+    };
 
     match atalho(&menu_iniciar(), &alvo_exe) {
         Ok(()) => println!("  atalho no Menu Iniciar"),
@@ -95,14 +160,42 @@ pub fn instalar() -> io::Result<()> {
 
     let cfg = Config::carrega_ou_cria()?;
     println!("\n  ┌──────────────────────────────────────────┐");
-    println!("  │  Código deste PC:  {:<22}│", silli_ponto::formata_codigo(cfg.codigo));
-    println!("  │  Senha de acesso:  {:<22}│", cfg.senha);
+    println!(
+        "  │  Código deste PC:  {:<22}│",
+        silli_ponto::formata_codigo(cfg.codigo)
+    );
+    println!("  │  A senha aparece na janela do Silli.     │");
     println!("  └──────────────────────────────────────────┘");
     println!("  (os dois também aparecem na janela do Silli)\n");
 
     roda("schtasks", &["/Run", "/TN", "Silli"])?;
     println!("Pronto: o Silli está aberto e vai abrir sozinho a cada logon.");
-    Ok(())
+    Ok((!avisos.is_empty()).then(|| avisos.join("\r\n")))
+}
+
+pub fn instalar() -> io::Result<()> {
+    let resultado = instalar_inner();
+    let Some(temp) = std::env::var_os("TEMP").map(PathBuf::from) else {
+        return resultado.map(|_| ());
+    };
+    let log_erro = temp.join("Silli-install-error.txt");
+    let log_aviso = temp.join("Silli-install-warning.txt");
+    match resultado {
+        Ok(aviso) => {
+            let _ = std::fs::remove_file(&log_erro);
+            if let Some(aviso) = aviso {
+                let _ = std::fs::write(&log_aviso, aviso);
+            } else {
+                let _ = std::fs::remove_file(&log_aviso);
+            }
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&log_aviso);
+            let _ = std::fs::write(&log_erro, format!("{e}\r\n"));
+            Err(e)
+        }
+    }
 }
 
 pub fn desinstalar() -> io::Result<()> {
@@ -110,9 +203,14 @@ pub fn desinstalar() -> io::Result<()> {
         return Err(io::Error::other("rode como Administrador"));
     }
     let dest = destino();
+    crate::servico::para(true)?;
     let _ = roda("schtasks", &["/End", "/TN", "Silli"]);
     let _ = roda("schtasks", &["/Delete", "/TN", "Silli", "/F"]);
-    let _ = roda("netsh", &["advfirewall", "firewall", "delete", "rule", "name=Silli"]);
+    let _ = roda(
+        "netsh",
+        &["advfirewall", "firewall", "delete", "rule", "name=Silli"],
+    );
+    let _ = remove_firewall();
     let _ = std::fs::remove_file(menu_iniciar());
     let alvo = dest.join("silli.exe");
     let _ = Command::new("powershell")
@@ -121,8 +219,13 @@ pub fn desinstalar() -> io::Result<()> {
     std::thread::sleep(std::time::Duration::from_millis(800));
     match std::fs::remove_dir_all(&dest) {
         Ok(()) => println!("Silli removido de {}", dest.display()),
-        Err(e) => println!("Tarefa, firewall e atalho removidos; a pasta {} ficou ({e}) — apague à mão.", dest.display()),
+        Err(e) => println!(
+            "Tarefa, firewall e atalho removidos; a pasta {} ficou ({e}) — apague à mão.",
+            dest.display()
+        ),
     }
-    println!("(o código e a senha continuam em %APPDATA%\\Silli, se reinstalar volta o mesmo código)");
+    println!(
+        "(o código e a senha continuam em %APPDATA%\\Silli, se reinstalar volta o mesmo código)"
+    );
     Ok(())
 }

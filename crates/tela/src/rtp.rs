@@ -1,4 +1,4 @@
-//! Desempacota o RTP que o ffmpeg manda (só em 127.0.0.1) de volta em quadros Annex B.
+//! Desempacota quadros H.264/H.265 em RTP de volta em quadros Annex B.
 //! H.264 = RFC 6184 (único, STAP-A, FU-A) · HEVC = RFC 7798 (único, AP, FU).
 //! O bit "marcador" do RTP diz que aquele pacote fecha o quadro: entregamos na hora, sem esperar o próximo.
 
@@ -16,6 +16,13 @@ impl Codec {
             _ => None,
         }
     }
+    pub fn rotulo(self) -> &'static str {
+        match self {
+            Codec::H264 => "H.264",
+            Codec::Hevc => "H.265/HEVC",
+        }
+    }
+
     pub fn formato_ffmpeg(self) -> &'static str {
         match self {
             Codec::H264 => "h264",
@@ -52,7 +59,11 @@ pub fn le_rtp(b: &[u8]) -> Option<Rtp<'_>> {
     if ini > fim {
         return None;
     }
-    Some(Rtp { marcador: b[1] & 0x80 != 0, seq: u16::from_be_bytes([b[2], b[3]]), carga: &b[ini..fim] })
+    Some(Rtp {
+        marcador: b[1] & 0x80 != 0,
+        seq: u16::from_be_bytes([b[2], b[3]]),
+        carga: &b[ini..fim],
+    })
 }
 
 #[cfg(test)]
@@ -64,14 +75,20 @@ pub struct Desempacotador {
     quadro: Vec<u8>,
     chave: bool,
     ultimo_seq: Option<u16>,
-    /// Pacotes RTP que faltaram entre o ffmpeg e nós (deveria ser 0 em 127.0.0.1).
+    /// Pacotes RTP que faltaram no quadro que está sendo remontado.
     pub buracos: u64,
 }
 
 #[cfg(test)]
 impl Desempacotador {
     pub fn new(codec: Codec) -> Self {
-        Self { codec, quadro: Vec::with_capacity(1 << 20), chave: false, ultimo_seq: None, buracos: 0 }
+        Self {
+            codec,
+            quadro: Vec::with_capacity(1 << 20),
+            chave: false,
+            ultimo_seq: None,
+            buracos: 0,
+        }
     }
 
     fn nal(&mut self, nal: &[u8]) {
@@ -180,8 +197,12 @@ mod testes {
         // NAL IDR_W_RADL (tipo 19): cabeçalho 0x26 0x01, corpo AA BB CC DD
         let mut d = Desempacotador::new(Codec::Hevc);
         let fu_tipo = 49u8 << 1;
-        assert!(d.empurra(&rtp(1, false, &[fu_tipo, 0x01, 0x80 | 19, 0xAA, 0xBB])).is_none());
-        let (q, chave) = d.empurra(&rtp(2, true, &[fu_tipo, 0x01, 0x40 | 19, 0xCC, 0xDD])).unwrap();
+        assert!(d
+            .empurra(&rtp(1, false, &[fu_tipo, 0x01, 0x80 | 19, 0xAA, 0xBB]))
+            .is_none());
+        let (q, chave) = d
+            .empurra(&rtp(2, true, &[fu_tipo, 0x01, 0x40 | 19, 0xCC, 0xDD]))
+            .unwrap();
         assert_eq!(q, vec![0, 0, 0, 1, 0x26, 0x01, 0xAA, 0xBB, 0xCC, 0xDD]);
         assert!(chave);
         assert_eq!(d.buracos, 0);
@@ -197,7 +218,13 @@ mod testes {
         assert!(d.empurra(&rtp(10, false, &ap)).is_none());
         // fatia comum (TRAIL_R tipo 1 → 0x02 0x01)
         let (q, chave) = d.empurra(&rtp(11, true, &[0x02, 0x01, 0x33])).unwrap();
-        assert_eq!(q, vec![0, 0, 0, 1, 0x40, 0x01, 0x11, 0, 0, 0, 1, 0x42, 0x01, 0x22, 0, 0, 0, 1, 0x02, 0x01, 0x33]);
+        assert_eq!(
+            q,
+            vec![
+                0, 0, 0, 1, 0x40, 0x01, 0x11, 0, 0, 0, 1, 0x42, 0x01, 0x22, 0, 0, 0, 1, 0x02, 0x01,
+                0x33
+            ]
+        );
         assert!(!chave);
     }
 
@@ -205,7 +232,9 @@ mod testes {
     fn h264_fu_a_e_buraco_de_sequencia() {
         let mut d = Desempacotador::new(Codec::H264);
         // IDR (tipo 5, nri 3 → 0x65) fatiado em FU-A
-        assert!(d.empurra(&rtp(100, false, &[0x7C, 0x80 | 5, 1, 2])).is_none());
+        assert!(d
+            .empurra(&rtp(100, false, &[0x7C, 0x80 | 5, 1, 2]))
+            .is_none());
         let (q, chave) = d.empurra(&rtp(102, true, &[0x7C, 0x40 | 5, 3])).unwrap();
         assert_eq!(q, vec![0, 0, 0, 1, 0x65, 1, 2, 3]);
         assert!(chave);

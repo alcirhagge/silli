@@ -15,6 +15,9 @@ pub const ACK_ENTRADA: u8 = 6;
 pub const DESAFIO: u8 = 7;
 pub const PROVA: u8 = 8;
 
+/// Sonda sem sessão ou autenticação: só abre o filtro UDP do NAT para um candidato.
+pub const SONDA_NAT: &[u8] = b"SILLI-NAT1";
+
 /// Cabeçalho de DADO: 40 bytes.
 pub const CAB_DADO: usize = 40;
 /// Tamanho de cada pedaço do quadro. 1152 = 18 × 64 (par, como o Reed-Solomon exige).
@@ -116,12 +119,23 @@ impl Retorno {
         v.extend_from_slice(&MAGIA);
         v.push(VERSAO);
         v.push(RETORNO);
-        for x in [self.esperados, self.recebidos, self.bytes, self.intervalo_us, self.fila_us] {
+        for x in [
+            self.esperados,
+            self.recebidos,
+            self.bytes,
+            self.intervalo_us,
+            self.fila_us,
+        ] {
             v.extend_from_slice(&x.to_le_bytes());
         }
         v.extend_from_slice(&0u32.to_le_bytes());
         v.extend_from_slice(&self.eco_ts.to_le_bytes());
-        for x in [self.segurou_us, self.quadros_ok, self.recuperados, self.perdidos] {
+        for x in [
+            self.segurou_us,
+            self.quadros_ok,
+            self.recuperados,
+            self.perdidos,
+        ] {
             v.extend_from_slice(&x.to_le_bytes());
         }
         v
@@ -176,7 +190,16 @@ mod testes {
 
     #[test]
     fn cabecalho_ida_e_volta() {
-        let c = CabDado { quadro: 7, indice: 3, k: 10, m: 2, tam_quadro: 11000, seq: 99, ts_quadro: 123, ts_pacote: 456 };
+        let c = CabDado {
+            quadro: 7,
+            indice: 3,
+            k: 10,
+            m: 2,
+            tam_quadro: 11000,
+            seq: 99,
+            ts_quadro: 123,
+            ts_pacote: 456,
+        };
         let mut b = vec![0u8; CAB_DADO + PEDACO];
         c.escreve(&mut b);
         assert_eq!(CabDado::le(&b), Some(c));
@@ -187,7 +210,18 @@ mod testes {
 
     #[test]
     fn retorno_ida_e_volta() {
-        let r = Retorno { esperados: 100, recebidos: 97, bytes: 5, intervalo_us: 50_000, fila_us: 1234, eco_ts: 9, segurou_us: 8, quadros_ok: 1, recuperados: 2, perdidos: 3 };
+        let r = Retorno {
+            esperados: 100,
+            recebidos: 97,
+            bytes: 5,
+            intervalo_us: 50_000,
+            fila_us: 1234,
+            eco_ts: 9,
+            segurou_us: 8,
+            quadros_ok: 1,
+            recuperados: 2,
+            perdidos: 3,
+        };
         let b = r.bytes();
         assert_eq!(b.len(), TAM_RETORNO);
         assert_eq!(Retorno::le(&b), Some(r));

@@ -3,23 +3,13 @@
 
 use std::io;
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use windows::Win32::Foundation::{LocalFree, HLOCAL};
+use windows::Win32::Security::Cryptography::{
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_LOCAL_MACHINE, CRYPTPROTECT_UI_FORBIDDEN,
+    CRYPT_INTEGER_BLOB,
+};
 
 pub const PONTO_PADRAO: &str = "187.77.224.189:47900";
-static PERFIL_PORTATIL: OnceLock<()> = OnceLock::new();
-
-pub fn ativa_portatil() {
-    let _ = PERFIL_PORTATIL.set(());
-}
-
-pub fn portatil() -> bool {
-    PERFIL_PORTATIL.get().is_some()
-}
-
-pub fn video_compativel() -> bool {
-    static COMPATIVEL: OnceLock<bool> = OnceLock::new();
-    *COMPATIVEL.get_or_init(|| std::env::var_os("SILLI_VIDEO_COMPATIVEL").is_some_and(|v| v == "1"))
-}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -51,8 +41,13 @@ pub fn gera_senha() -> String {
 }
 
 pub fn pasta() -> PathBuf {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join(if portatil() { "Silli LAN" } else { "Silli" })
+    if crate::servico::usa_config_sistema() {
+        return crate::servico::pasta();
+    }
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("Silli")
 }
 
 fn caminho() -> PathBuf {
@@ -75,23 +70,160 @@ fn de_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+fn de_hex_bytes(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok())
+        .collect()
+}
+
+const SENHA_ENTROPIA: &[u8] = b"silli-config-password-v1";
+
+fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
+    CRYPT_INTEGER_BLOB {
+        cbData: bytes.len() as u32,
+        pbData: bytes.as_ptr() as *mut u8,
+    }
+}
+
+fn protege_segredo(segredo: &[u8]) -> io::Result<Vec<u8>> {
+    unsafe {
+        let entrada = blob(segredo);
+        let entropia = blob(SENHA_ENTROPIA);
+        let mut saida = CRYPT_INTEGER_BLOB::default();
+        let flags = if crate::servico::usa_config_sistema() {
+            CRYPTPROTECT_UI_FORBIDDEN | CRYPTPROTECT_LOCAL_MACHINE
+        } else {
+            CRYPTPROTECT_UI_FORBIDDEN
+        };
+        CryptProtectData(
+            &entrada,
+            windows::core::w!("Silli"),
+            Some(&entropia),
+            None,
+            None,
+            flags,
+            &mut saida,
+        )
+        .map_err(|e| {
+            io::Error::other(format!(
+                "não protegeu a configuração do Silli no Windows: {e}"
+            ))
+        })?;
+        let protegida = std::slice::from_raw_parts(saida.pbData, saida.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(saida.pbData as _)));
+        Ok(protegida)
+    }
+}
+
+fn desprotege_segredo(protegida: &[u8]) -> io::Result<Vec<u8>> {
+    unsafe {
+        let entrada = blob(protegida);
+        let entropia = blob(SENHA_ENTROPIA);
+        let mut saida = CRYPT_INTEGER_BLOB::default();
+        CryptUnprotectData(
+            &entrada,
+            None,
+            Some(&entropia),
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut saida,
+        )
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("não abriu a senha protegida do Silli: {e}"),
+            )
+        })?;
+        let bytes = std::slice::from_raw_parts(saida.pbData, saida.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(saida.pbData as _)));
+        Ok(bytes)
+    }
+}
+
 impl Config {
     pub fn carrega_ou_cria() -> io::Result<Self> {
         let p = caminho();
         if let Ok(txt) = std::fs::read_to_string(&p) {
-            let mut c = Config { codigo: 0, dono: [0; 16], senha: String::new(), identidade: [0; 32], pontos: vec![] };
+            let mut c = Config {
+                codigo: 0,
+                dono: [0; 16],
+                senha: String::new(),
+                identidade: [0; 32],
+                pontos: vec![],
+            };
+            let mut dados_legados = false;
             for l in txt.lines() {
-                let Some((k, v)) = l.split_once('=') else { continue };
+                let Some((k, v)) = l.split_once('=') else {
+                    continue;
+                };
                 match k.trim() {
                     "codigo" => c.codigo = v.trim().parse().unwrap_or(0),
-                    "dono" => c.dono = de_hex(v).unwrap_or([0; 16]),
-                    "senha" => c.senha = v.trim().to_string(),
-                    "identidade" => c.identidade = de_hex(v).unwrap_or([0; 32]),
+                    "dono" => {
+                        c.dono = de_hex(v).unwrap_or([0; 16]);
+                        dados_legados = true;
+                    }
+                    "dono_protegido" => {
+                        let bytes = de_hex_bytes(v).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "dono protegido do Silli malformado",
+                            )
+                        })?;
+                        c.dono = desprotege_segredo(&bytes)?.try_into().map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "dono protegido do Silli inválido",
+                            )
+                        })?;
+                    }
+                    "senha" => {
+                        c.senha = v.trim().to_string();
+                        dados_legados = true;
+                    }
+                    "senha_protegida" => {
+                        let protegido = de_hex_bytes(v).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "senha protegida do Silli malformada",
+                            )
+                        })?;
+                        c.senha =
+                            String::from_utf8(desprotege_segredo(&protegido)?).map_err(|e| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    format!("senha protegida inválida: {e}"),
+                                )
+                            })?;
+                    }
+                    "identidade" => {
+                        c.identidade = de_hex(v).unwrap_or([0; 32]);
+                        dados_legados = true;
+                    }
+                    "identidade_protegida" => {
+                        let bytes = de_hex_bytes(v).ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "identidade protegida do Silli malformada",
+                            )
+                        })?;
+                        c.identidade = desprotege_segredo(&bytes)?.try_into().map_err(|_| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                "identidade protegida do Silli inválida",
+                            )
+                        })?;
+                    }
                     "ponto" => c.pontos.push(v.trim().to_string()),
                     _ => {}
                 }
             }
-            if c.codigo >= 100_000_000 && c.dono != [0; 16] && !c.senha.is_empty() {
+            if c.codigo >= 100_000_000 && c.dono != [0; 16] {
                 if c.pontos.is_empty() {
                     c.pontos.push(PONTO_PADRAO.into());
                 }
@@ -100,10 +232,19 @@ impl Config {
                     c.identidade = aleatorio();
                     c.salva()?;
                 }
+                if dados_legados {
+                    c.salva()?;
+                }
                 return Ok(c);
             }
         }
-        let c = Config { codigo: gera_codigo(), dono: aleatorio(), senha: gera_senha(), identidade: aleatorio(), pontos: vec![PONTO_PADRAO.into()] };
+        let c = Config {
+            codigo: gera_codigo(),
+            dono: aleatorio(),
+            senha: gera_senha(),
+            identidade: aleatorio(),
+            pontos: vec![PONTO_PADRAO.into()],
+        };
         c.salva()?;
         Ok(c)
     }
@@ -113,11 +254,31 @@ impl Config {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d)?;
         }
-        let mut s = format!("codigo={}\ndono={}\nsenha={}\nidentidade={}\n", self.codigo, hex(&self.dono), self.senha, hex(&self.identidade));
+        let dono = hex(&protege_segredo(&self.dono)?);
+        let senha = hex(&protege_segredo(self.senha.as_bytes())?);
+        let identidade = hex(&protege_segredo(&self.identidade)?);
+        let mut s = format!(
+            "codigo={}\ndono_protegido={}\nsenha_protegida={}\nidentidade_protegida={}\n",
+            self.codigo, dono, senha, identidade
+        );
         for pt in &self.pontos {
             s.push_str(&format!("ponto={pt}\n"));
         }
-        std::fs::write(p, s)
+        let tmp = p.with_file_name("config.txt.tmp");
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)?;
+        use std::io::Write;
+        f.write_all(s.as_bytes())?;
+        f.sync_all()?;
+        drop(f);
+        if let Err(e) = std::fs::rename(&tmp, &p) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        Ok(())
     }
 }
 
@@ -134,5 +295,14 @@ mod testes {
         assert!((100_000_000..1_000_000_000).contains(&c));
         assert_eq!(de_hex::<16>(&hex(&[0xAB; 16])), Some([0xAB; 16]));
         assert_eq!(de_hex::<32>(&hex(&[0x0F; 32])), Some([0x0F; 32]));
+    }
+
+    #[test]
+    fn segredos_da_config_sao_protegidos_pelo_dpapi() {
+        let claro = b"identidade e senha do Silli";
+        let protegido = protege_segredo(claro).unwrap();
+        assert_ne!(protegido, claro);
+        assert!(!protegido.windows(claro.len()).any(|janela| janela == claro));
+        assert_eq!(desprotege_segredo(&protegido).unwrap(), claro);
     }
 }

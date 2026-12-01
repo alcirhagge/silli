@@ -3,17 +3,19 @@
 
 use crate::aperto::{self, Identidade};
 use crate::config::Config;
+use crate::entrada::{
+    le_entrada, pacote_ack, CanalRecebe, Ev, CMD_AUDIO, CMD_CTRL_ALT_DEL, CMD_DESCONECTAR,
+    CMD_DIAGNOSTICO_ENTRADA, CMD_MONITOR,
+};
 use crate::registro;
-use crate::entrada::{le_entrada, pacote_ack, CanalRecebe, Ev, CMD_DESCONECTAR, CMD_MONITOR};
-use crate::quadro::{embala, CabQuadro};
+
 use crate::rtp::Codec;
-use crate::util::{abre, candidato_local, ms, resolve};
-use crate::captura_dxgi::{self, Capturador, QuadroCapturado};
-use crate::libav::{Codificador, Libav};
+use crate::util::{abre, candidato_local, resolve};
+
 use crate::win;
-use silli_ponto::{Msg, EM_USO, OK, PORTA_LAN};
+use silli_ponto::{Msg, EM_USO, OK};
 use silli_transporte::emissor::{ConfigEmissor, Emissor};
-use silli_transporte::relogio::{agora_us, percentil};
+use silli_transporte::relogio::agora_us;
 use std::collections::{HashSet, VecDeque};
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
@@ -28,63 +30,49 @@ pub struct CfgCaptura {
     pub fatias: u32,
     pub codec: Codec,
     pub encoders: Vec<&'static str>,
+    /// Relata a cadência DXGI e o custo de codificação nos testes locais.
+    pub medir_estagios: bool,
 }
 
 impl Default for CfgCaptura {
     fn default() -> Self {
-        Self { fps: 60, mbps: 20.0, fatias: 6, codec: Codec::H264, encoders: vec!["amf", "nvenc", "qsv", "mf", "x264"] }
+        Self {
+            fps: 60,
+            mbps: 20.0,
+            fatias: 6,
+            codec: Codec::H264,
+            encoders: vec!["mf-d3d11", "mf", "openh264"],
+            medir_estagios: true,
+        }
     }
 }
 
-fn inicia_video<'a>(lib: &'a Libav, cfg: &CfgCaptura, monitor: u32) -> io::Result<(Capturador, Codificador<'a>, QuadroCapturado, Vec<u8>, bool)> {
-    let mut cap = Capturador::novo(monitor).map_err(|e| io::Error::other(format!("DXGI Desktop Duplication: {e}")))?;
-    let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other(format!("monitor {monitor} indisponível")))?;
-    let (w, h) = (r.w as usize, r.h as usize);
-    for &nome in &cfg.encoders {
-        let fps = if nome == "x264" { cfg.fps.min(30) } else { cfg.fps };
-        let device = cap.device();
-        let contexto = cap.contexto();
-        let d3d11 = (!crate::config::video_compativel() && matches!(nome, "amf" | "nvenc"))
-            .then_some((&device, &contexto));
-        let mut enc = match Codificador::novo(lib, cfg.codec, nome, w, h, fps, cfg.mbps, cfg.fatias, d3d11) {
-            Ok(e) => e,
-            Err(e) => { eprintln!("  encoder {nome}: {e}"); continue; }
-        };
-        let inicio = Instant::now();
-        while inicio.elapsed() < Duration::from_secs(3) {
-            if enc.gpu_d3d11 {
-                match cap.proximo_com(50, |textura, pts| enc.codifica_gpu(textura, pts, true).map_err(io::Error::other)) {
-                    Ok(Some((pacote, chave))) if !pacote.is_empty() => {
-                        let primeiro = QuadroCapturado { bgra: Vec::new(), pts: captura_dxgi::qpc_100us() };
-                        return Ok((cap, enc, primeiro, pacote, chave));
-                    }
-                    Ok(Some(_)) => eprintln!("  encoder {nome}: nenhum pacote para o primeiro quadro"),
-                    Ok(None) => {}
-                    Err(e) => { eprintln!("  encoder {nome}: {e}"); break; }
-                }
-            } else {
-                match cap.proximo(50)? {
-                    Some(primeiro) => match enc.codifica(&primeiro.bgra, primeiro.pts, true) {
-                        Ok((pacote, chave)) if !pacote.is_empty() => return Ok((cap, enc, primeiro, pacote, chave)),
-                        Ok(_) => eprintln!("  encoder {nome}: nenhum pacote para o primeiro quadro"),
-                        Err(e) => { eprintln!("  encoder {nome}: {e}"); break; }
-                    },
-                    None => {}
-                }
-            }
-        }
-        eprintln!("  encoder {nome}: captura inicial excedeu 3 s");
-    }
-    Err(io::Error::other("nenhum encoder H.264 funcionou"))
-}
 fn injetor_para(monitor: u32) -> Option<win::Injetor> {
     match win::monitor_da_saida(monitor) {
         Some(r) => {
-            println!("  monitor {}: {}x{} em ({}, {}) no desktop", monitor + 1, r.w, r.h, r.x, r.y);
-            Some(win::Injetor::novo(r))
+            println!(
+                "  monitor {}: {}x{} em ({}, {}) no desktop",
+                monitor + 1,
+                r.w,
+                r.h,
+                r.x,
+                r.y
+            );
+            match win::Injetor::novo(r) {
+                Ok(injetor) => Some(injetor),
+                Err(e) => {
+                    crate::registro::conexao(&format!(
+                        "não foi possível iniciar a thread de mouse/teclado: {e}"
+                    ));
+                    None
+                }
+            }
         }
         None => {
-            eprintln!("aviso: não achei o monitor {} pelo DXGI — mouse/teclado desligados", monitor + 1);
+            eprintln!(
+                "aviso: não achei o monitor {} pelo DXGI — mouse/teclado desligados",
+                monitor + 1
+            );
             None
         }
     }
@@ -92,126 +80,161 @@ fn injetor_para(monitor: u32) -> Option<win::Injetor> {
 
 pub fn config_emissor(mbps: f64) -> ConfigEmissor {
     // A taxa do codificador é fixa nesta versão: o ritmo nunca pode ficar abaixo dela.
-    ConfigEmissor { inicial_bps: mbps * 1.5e6, min_bps: mbps * 1.2e6, max_bps: mbps * 2.5e6, ritmo: 3.0, perda_sim: 0.0, pular_acima_ms: None }
+    ConfigEmissor {
+        inicial_bps: mbps * 1.5e6,
+        min_bps: mbps * 1.2e6,
+        max_bps: mbps * 2.5e6,
+        ritmo: 3.0,
+        perda_sim: 0.0,
+        pular_acima_ms: None,
+    }
 }
 
-fn p50_p95_ms(amostras: &mut [u64]) -> String {
-    if amostras.is_empty() { return "n/a".into(); }
-    amostras.sort_unstable();
-    format!("{:.1}/{:.1}", percentil(amostras, 0.5) as f64 / 1000.0, percentil(amostras, 0.95) as f64 / 1000.0)
-}
-
-/// Uma sessão inteira com quem vê. Volta quando quem vê desconecta ou some.
-/// Se a captura cai (UAC, tela de bloqueio, troca de resolução…), tenta de novo a cada 1 s sem
-/// derrubar a sessão: do outro lado a imagem só congela.
-pub fn sessao(mut em: Emissor, cfg: CfgCaptura, monitor_inicial: u32, segundos: f64, parar: &AtomicBool) -> io::Result<()> {
-    let monitores = win::conta_monitores().max(1);
-    let mut monitor = monitor_inicial.min(monitores - 1);
-    let lib = Libav::carrega().map_err(io::Error::other)?;
-    let (cap0, mut encoder, primeiro, pacote, chave) = inicia_video(&lib, &cfg, monitor)?;
-    let mut cap = Some(cap0);
-    let ret = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
-    let (mut w, mut h) = (ret.w as u16, ret.h as u16);
-    println!(
-        "  captura: DXGI · {} na {} · {:.0} Mbps · até {} qps · {} fatias · {monitores} monitor(es)",
-        cfg.codec.formato_ffmpeg().to_uppercase(),
-        match encoder.nome { "amf" => "AMD (AMF)", "nvenc" => "NVIDIA (NVENC)", "qsv" => "Intel (QSV)", "mf" => "Media Foundation", _ => "CPU (x264)" },
-        cfg.mbps,
-        if encoder.nome == "x264" { cfg.fps.min(30) } else { cfg.fps },
-        cfg.fatias
-    );
+/// Transport and authenticated input stay alive independently of capture. A lock,
+/// UAC prompt or display reset recreates capture without ending the session.
+pub fn sessao(
+    mut em: Emissor,
+    cfg: CfgCaptura,
+    monitor_inicial: u32,
+    segundos: f64,
+    parar: &AtomicBool,
+    estado: Option<Arc<Mutex<EstadoAnfitriao>>>,
+) -> io::Result<()> {
+    let mut monitor = monitor_inicial.min(win::conta_monitores().max(1) - 1);
+    let mut video = Some(crate::video_host::Worker::start(cfg.clone(), monitor));
+    let mut retry = Instant::now();
     let mut injetor = injetor_para(monitor);
-    let mut ultimo_quadro = primeiro.bgra;
-    let mut ultimo_pts = primeiro.pts;
-    let mut saida_gpu: Option<(i64, Vec<u8>, bool)> = None;
-    let mut ultimo_envio = Instant::now();
-    let mut ultimo_idr = primeiro.pts;
-    let mut quadro_pendente = false;
-    let mut canal = CanalRecebe::default();
-    let inicio = agora_us();
-    let mut prox_print = inicio + 1_000_000;
-    let mut prox_tentativa = 0u64;
-    let (mut seg_q, mut seg_chave, mut seg_ev, mut bytes_antes) = (0u32, 0u32, 0u32, 0u64);
-    let mut idade_captura_us = Vec::new();
-    let mut custo_captura_us = Vec::new();
-    let mut custo_encoder_us = Vec::new();
-    let primeiro_cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-    em.envia_quadro(&embala(primeiro_cab, &pacote), agora_us());
-    seg_q += 1;
-    seg_chave += chave as u32;
-    println!("  {:>4} {:>6} {:>8} {:>7} {:>6} {:>7} {:>6} {:>7}", "t", "qps", "saiu", "fila", "rtt", "perd.", "chave", "entrada");
-
-    loop {
-        let mut recebeu = false;
-        if let Some(c) = cap.as_mut() {
-            if encoder.gpu_d3d11 {
-                let intervalo = Duration::from_secs_f64(1.0 / cfg.fps.max(1) as f64);
-                if Instant::now().duration_since(ultimo_envio) >= intervalo {
-                    let inicio_captura = Instant::now();
-                    match c.proximo_com(1, |textura, pts| {
-                        let idr = pts.saturating_sub(ultimo_idr) >= 20_000;
-                        let inicio_encoder = Instant::now();
-                        let r = encoder.codifica_gpu(textura, pts, idr);
-                        custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
-                        r.map(|(dados, chave)| (pts, dados, chave)).map_err(io::Error::other)
-                    }) {
-                        Ok(Some((pts, dados, chave))) => {
-                            custo_captura_us.push(inicio_captura.elapsed().as_micros() as u64);
-                            idade_captura_us.push(captura_dxgi::qpc_100us().saturating_sub(pts).max(0) as u64 * 100);
-                            saida_gpu = Some((pts, dados, chave));
-                            recebeu = true;
-                        }
-                        Ok(None) => {}
-                        Err(e) => {
-                            eprintln!("  captura/encoder D3D11 interrompido ({e}) — congelando a imagem e tentando de novo");
-                            cap = None;
-                            prox_tentativa = agora_us() + 1_000_000;
-                        }
-                    }
-                } else if let Err(e) = c.proximo_com(1, |_textura, _pts| Ok(())) {
-                    eprintln!("  captura DXGI interrompida ({e}) — congelando a imagem e tentando de novo");
-                    cap = None;
-                    prox_tentativa = agora_us() + 1_000_000;
-                }
-            } else {
-                let inicio_captura = Instant::now();
-                match c.proximo(1) {
-                    Ok(Some(q)) => {
-                        custo_captura_us.push(inicio_captura.elapsed().as_micros() as u64);
-                        idade_captura_us.push(captura_dxgi::qpc_100us().saturating_sub(q.pts).max(0) as u64 * 100);
-                        ultimo_quadro = q.bgra;
-                        ultimo_pts = q.pts;
-                        quadro_pendente = true;
-                        recebeu = true;
-                    }
-                    Ok(None) => {}
-                    Err(e) => {
-                        eprintln!("  captura DXGI interrompida ({e}) — congelando a imagem e tentando de novo");
-                        cap = None;
-                        prox_tentativa = agora_us() + 1_000_000;
-                    }
-                }
+    let (mut w, mut h) = win::monitor_da_saida(monitor)
+        .map(|r| (r.w as u16, r.h as u16))
+        .unwrap_or((1920, 1080));
+    let audio_state = estado.clone();
+    let som = crate::audio::Host::new(move |status| {
+        if let Some(e) = &audio_state {
+            if let Ok(mut e) = e.lock() {
+                e.audio_status = status;
             }
         }
+    });
+    let mut canal = CanalRecebe::default();
+    let inicio = Instant::now();
+    let mut print = Instant::now();
+    let (mut frames, mut inputs, mut bytes) = (0u32, 0u32, em.bytes_enviados);
+    let mut chat_id = u32::from_le_bytes(crate::config::aleatorio::<4>());
+    let mut chat_pendente: VecDeque<(u32, String, Instant, u8)> = VecDeque::new();
+    let mut chat_vistos: VecDeque<u32> = VecDeque::new();
+    let mut telemetria_enviada = String::new();
+    let mut proximo_diagnostico_entrada: Option<Instant> = None;
+    loop {
         em.bombeia()?;
-
-        let mut troca: Option<u32> = None;
+        for packet in som.drain() {
+            em.envia_cru(&packet);
+        }
+        let pacotes = estado
+            .as_ref()
+            .and_then(|e| {
+                e.lock()
+                    .ok()
+                    .map(|mut e| std::mem::take(&mut e.extensoes_saida))
+            })
+            .unwrap_or_default();
+        for packet in pacotes.into_iter().take(64) {
+            if em.cifrado() && crate::social::eh_extensao(&packet) {
+                em.envia_cru(&packet);
+            }
+        }
+        let mensagens = estado
+            .as_ref()
+            .and_then(|e| e.lock().ok().map(|mut e| std::mem::take(&mut e.chat_saida)))
+            .unwrap_or_default();
+        for texto in mensagens {
+            if !em.cifrado() || chat_pendente.len() >= 64 {
+                continue;
+            }
+            let id = chat_id;
+            chat_id = chat_id.wrapping_add(1);
+            if let Some(packet) = crate::social::chat(id, &texto) {
+                let texto = crate::social::le(&packet)
+                    .and_then(|p| match p {
+                        crate::social::Pacote::Chat { texto, .. } => Some(texto),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                em.envia_cru(&packet);
+                chat_pendente.push_back((id, texto, Instant::now(), 1));
+            }
+        }
+        let mut switch = None;
         while let Some(b) = em.outros.pop_front() {
-            if let Some((s, evs)) = le_entrada(&b) {
-                let (novos, ack) = canal.recebe(s, &evs);
-                for e in novos {
-                    match e {
-                        Ev::Controle { cmd: CMD_MONITOR, arg } => troca = Some(arg as u32),
-                        Ev::Controle { cmd: CMD_DESCONECTAR, .. } => {
+            if em.cifrado() {
+                match crate::social::le(&b) {
+                    Some(crate::social::Pacote::Chat { id, texto }) => {
+                        em.envia_cru(&crate::social::chat_ack(id));
+                        if !chat_vistos.contains(&id) {
+                            chat_vistos.push_back(id);
+                            while chat_vistos.len() > 128 {
+                                chat_vistos.pop_front();
+                            }
+                            if let Some(e) = &estado {
+                                if let Ok(mut e) = e.lock() {
+                                    crate::social::registra(&mut e.chat, false, texto);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    Some(crate::social::Pacote::ChatAck { id }) => {
+                        chat_pendente.retain(|p| p.0 != id);
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => {}
+                }
+                if crate::social::eh_extensao(&b) {
+                    if let Some(e) = &estado {
+                        if let Ok(mut e) = e.lock() {
+                            if e.extensoes.len() < 64 {
+                                e.extensoes.push_back(b);
+                            }
+                        }
+                    }
+                    continue;
+                }
+            }
+            if let Some((seq, evs)) = le_entrada(&b) {
+                let (novos, ack) = canal.recebe(seq, &evs);
+                for ev in novos {
+                    match ev {
+                        Ev::Controle {
+                            cmd: CMD_MONITOR,
+                            arg,
+                        } => switch = Some(arg as u32),
+                        Ev::Controle {
+                            cmd: CMD_AUDIO,
+                            arg,
+                        } => som.configure(arg),
+                        Ev::Controle {
+                            cmd: CMD_DIAGNOSTICO_ENTRADA,
+                            ..
+                        } if em.cifrado() => proximo_diagnostico_entrada = Some(Instant::now()),
+                        Ev::Controle {
+                            cmd: CMD_CTRL_ALT_DEL,
+                            ..
+                        } => {
+                            let text=match crate::servico::ctrl_alt_del(){Ok(())=>"Ctrl+Alt+Del solicitado ao Windows".to_string(),Err(_)=>"Ctrl+Alt+Del não autorizado pela política do Windows. A política da empresa precisa permitir a sequência via serviço.".into()};
+                            em.envia_cru(&crate::servico::mensagem(&text));
+                        }
+                        Ev::Controle {
+                            cmd: CMD_DESCONECTAR,
+                            ..
+                        } => {
                             em.envia_cru(&pacote_ack(ack));
-                            println!("  quem via desconectou");
                             return Ok(());
                         }
                         Ev::Controle { .. } => {}
-                        e => {
-                            if let Some(inj) = &injetor {
-                                inj.aplica(e, w, h);
-                                seg_ev += 1;
+                        ev => {
+                            if let Some(inj) = &mut injetor {
+                                inj.aplica(ev, w, h);
+                                inputs += 1;
                             }
                         }
                     }
@@ -219,149 +242,93 @@ pub fn sessao(mut em: Emissor, cfg: CfgCaptura, monitor_inicial: u32, segundos: 
                 em.envia_cru(&pacote_ack(ack));
             }
         }
-
-        if let Some(novo) = troca.filter(|&m| m < monitores && m != monitor) {
-            monitor = novo;
-            let (nova_cap, novo_encoder, primeiro, pacote, chave) = inicia_video(&lib, &cfg, monitor)?;
-            cap = Some(nova_cap);
-            encoder = novo_encoder;
-            (w, h) = {
-                let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
-                (r.w as u16, r.h as u16)
-            };
-            ultimo_quadro = primeiro.bgra;
-            ultimo_pts = primeiro.pts;
-            ultimo_envio = Instant::now();
-            ultimo_idr = primeiro.pts;
-            saida_gpu = None;
-            quadro_pendente = false;
-            injetor = injetor_para(monitor);
-            prox_tentativa = 0;
-            let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-            em.envia_quadro(&embala(cab, &pacote), agora_us());
-            seg_q += 1;
-            seg_chave += chave as u32;
-            recebeu = true;
-            println!("  trocando pro monitor {} · encoder {}", monitor + 1, encoder.nome);
-        }
-
-        let t = agora_us();
-        if parar.load(Ordering::Relaxed) {
-            for _ in 0..3 { em.envia_cru(&aperto::pacote_resposta(aperto::ENCERRADO)); }
-            println!("  acesso encerrado por quem está neste PC");
-            return Ok(());
-        }
-        if cap.is_none() && t >= prox_tentativa {
-            match inicia_video(&lib, &cfg, monitor) {
-                Ok((nova_cap, novo_encoder, primeiro, pacote, chave)) => {
-                    cap = Some(nova_cap);
-                    encoder = novo_encoder;
-                    ultimo_quadro = primeiro.bgra;
-                    ultimo_pts = primeiro.pts;
-                    ultimo_envio = Instant::now();
-                    ultimo_idr = primeiro.pts;
-                    saida_gpu = None;
-                    quadro_pendente = false;
-                    (w, h) = {
-                        let r = win::monitor_da_saida(monitor).ok_or_else(|| io::Error::other("monitor indisponível"))?;
-                        (r.w as u16, r.h as u16)
-                    };
-                    injetor = injetor_para(monitor);
-                    let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-                    em.envia_quadro(&embala(cab, &pacote), agora_us());
-                    seg_q += 1;
-                    seg_chave += chave as u32;
-                    recebeu = true;
-                    println!("  captura voltou no monitor {} com {}", monitor + 1, encoder.nome);
-                }
-                Err(e) => {
-                    eprintln!("  captura ainda indisponível: {e}");
-                    prox_tentativa = t + 1_000_000;
-                }
-            }
-        }
-
-        if let Some((pts, dados, chave)) = saida_gpu.take() {
-            if !dados.is_empty() {
-                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-                em.envia_quadro(&embala(cab, &dados), agora_us());
-                seg_q += 1;
-                seg_chave += chave as u32;
-                if chave { ultimo_idr = pts; }
-            }
-            ultimo_pts = pts;
-            ultimo_envio = Instant::now();
-            quadro_pendente = false;
-        }
-
-        let fps = if encoder.nome == "x264" { cfg.fps.min(30) } else { cfg.fps };
-        let intervalo = Duration::from_secs_f64(1.0 / fps.max(1) as f64);
-        let repetir = Duration::from_secs_f64(1.0 / 30.0);
-        let agora = Instant::now();
-        let codificar_novo = quadro_pendente && agora.duration_since(ultimo_envio) >= intervalo;
-        let codificar_repetido = !quadro_pendente && agora.duration_since(ultimo_envio) >= repetir;
-        if encoder.gpu_d3d11 && codificar_repetido {
-            let pts = captura_dxgi::qpc_100us();
-            let inicio_encoder = Instant::now();
-            let (dados, chave) = encoder.codifica_gpu_repetido(pts).map_err(io::Error::other)?;
-            custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
-            if !dados.is_empty() {
-                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-                em.envia_quadro(&embala(cab, &dados), agora_us());
-                seg_q += 1;
-                seg_chave += chave as u32;
-                if chave { ultimo_idr = pts; }
-            }
-            ultimo_pts = pts;
-            ultimo_envio = agora;
-        } else if !encoder.gpu_d3d11 && (codificar_novo || codificar_repetido) {
-            let pts = if codificar_novo { ultimo_pts } else { captura_dxgi::qpc_100us() };
-            let idr = pts.saturating_sub(ultimo_idr) >= 20_000;
-            let inicio_encoder = Instant::now();
-            let (dados, chave) = encoder.codifica(&ultimo_quadro, pts, idr).map_err(io::Error::other)?;
-            custo_encoder_us.push(inicio_encoder.elapsed().as_micros() as u64);
-            if !dados.is_empty() {
-                let cab = CabQuadro { codec: cfg.codec, chave, largura: w, altura: h, monitor: monitor as u8, monitores: monitores as u8 };
-                em.envia_quadro(&embala(cab, &dados), agora_us());
-                seg_q += 1;
-                seg_chave += chave as u32;
-                if chave { ultimo_idr = pts; }
-            }
-            ultimo_envio = agora;
-            quadro_pendente = false;
-        }
-
-        if segundos > 0.0 && t.saturating_sub(inicio) > (segundos * 1e6) as u64 {
-            println!("  fim ({segundos:.0} s)");
-            println!("  etapas p50/p95 ms · apresentação→cópia DXGI {} · chamada DXGI {} · libavcodec {}", p50_p95_ms(&mut idade_captura_us), p50_p95_ms(&mut custo_captura_us), p50_p95_ms(&mut custo_encoder_us));
-            return Ok(());
-        }
-        if t.saturating_sub(em.ultimo_contato_us) > 5_000_000 {
-            println!("  quem via sumiu (5 s sem resposta) — encerrando");
-            return Ok(());
-        }
-        if t >= prox_print {
-            prox_print += 1_000_000;
-            em.rtts.sort_unstable();
-            let r = em.ultimo_retorno.unwrap_or_default();
-            println!(
-                "  {:>3}s {:>6} {:>6.1}Mb {:>5}ms {:>4}ms {:>7} {:>6} {:>7}",
-                (t - inicio) / 1_000_000,
-                seg_q,
-                (em.bytes_enviados - bytes_antes) as f64 * 8.0 / 1e6,
-                ms(r.fila_us as u64),
-                ms(percentil(&em.rtts, 0.5)),
-                r.perdidos,
-                seg_chave,
-                seg_ev
+        if proximo_diagnostico_entrada.is_some_and(|t| Instant::now() >= t) {
+            let resultado = injetor.as_ref().map_or(
+                win::EstadoEntrada::InjetorIndisponivel,
+                win::Injetor::estado,
             );
-            em.rtts.clear();
-            bytes_antes = em.bytes_enviados;
-            (seg_q, seg_chave, seg_ev) = (0, 0, 0);
+            em.envia_cru(&crate::servico::mensagem(&format!(
+                "ENTRADA:{}",
+                resultado.texto()
+            )));
+            proximo_diagnostico_entrada = Some(Instant::now() + Duration::from_secs(1));
         }
-        if !recebeu && em.folga_us() > 1500 { std::thread::sleep(Duration::from_millis(1)); }
+        if let Some(next) = switch.filter(|&m| m < win::conta_monitores().max(1) && m != monitor) {
+            monitor = next;
+            video = None;
+            retry = Instant::now();
+            injetor = injetor_para(monitor);
+            telemetria_enviada.clear();
+        }
+        if let Some(v) = &video {
+            if let Ok(status) = v.status.lock() {
+                if !status.is_empty() && *status != telemetria_enviada {
+                    let msg = format!("VIDEO:{status}");
+                    em.envia_cru(&crate::servico::mensagem(&msg));
+                    telemetria_enviada = status.clone();
+                }
+            }
+            while let Ok(frame) = v.frames.try_recv() {
+                (w, h) = (frame.width, frame.height);
+                em.envia_quadro(&frame.packet, agora_us());
+                frames += 1;
+            }
+            if v.thread.is_finished() {
+                video = None;
+                retry = Instant::now() + Duration::from_millis(300);
+            }
+        }
+        if video.is_none() && Instant::now() >= retry {
+            video = Some(crate::video_host::Worker::start(cfg.clone(), monitor));
+            injetor = injetor_para(monitor);
+        }
+        if em.cifrado() {
+            let agora = Instant::now();
+            for (id, texto, enviado, tentativas) in &mut chat_pendente {
+                if enviado.elapsed() >= Duration::from_millis(350) && *tentativas < 20 {
+                    if let Some(packet) = crate::social::chat(*id, texto) {
+                        em.envia_cru(&packet);
+                    }
+                    *enviado = agora;
+                    *tentativas += 1;
+                }
+            }
+            chat_pendente.retain(|p| p.3 < 20 || p.2.elapsed() < Duration::from_secs(7));
+        } else {
+            chat_pendente.clear();
+        }
+        if parar.load(Ordering::Relaxed) || crate::servico::parando() {
+            for _ in 0..3 {
+                em.envia_cru(&aperto::pacote_resposta(aperto::ENCERRADO));
+            }
+            return Ok(());
+        }
+        if segundos > 0.0 && inicio.elapsed().as_secs_f64() >= segundos {
+            return Ok(());
+        }
+        if agora_us().saturating_sub(em.ultimo_contato_us) > 5_000_000 {
+            return Ok(());
+        }
+        if print.elapsed() >= Duration::from_secs(1) {
+            let retorno = em.ultimo_retorno.unwrap_or_default();
+            println!(
+                "  {}s: {} qps, {:.1} Mbps, {} entradas, {} perdidos",
+                inicio.elapsed().as_secs(),
+                frames,
+                (em.bytes_enviados - bytes) as f64 * 8.0 / 1e6,
+                inputs,
+                retorno.perdidos
+            );
+            (frames, inputs, bytes) = (0, 0, em.bytes_enviados);
+            em.rtts.clear();
+            print = Instant::now();
+        }
+        if em.folga_us() > 1500 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
+
 // ---------------------------------------------------------------- aperto de mão (lado acessado)
 
 /// Tentativas de senha erradas (pra bloquear quem tenta adivinhar).
@@ -384,7 +351,16 @@ fn manda_resposta(em: &mut Emissor, r: u8) {
 }
 
 /// Faz o aperto de mão. Some(nome de quem entrou) com a cifra já ligada; None = não entrou.
-pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str, estado: &Arc<Mutex<EstadoAnfitriao>>, falhas: &Falhas, aceitar_tudo: bool, prazo: Duration) -> io::Result<Option<String>> {
+pub fn aperto_de_mao(
+    em: &mut Emissor,
+    id: &Identidade,
+    codigo: u32,
+    senha: &str,
+    estado: &Arc<Mutex<EstadoAnfitriao>>,
+    falhas: &Falhas,
+    aceitar_tudo: bool,
+    prazo: Duration,
+) -> io::Result<Option<String>> {
     let par = em.par();
     let d = aperto::desafio(id, codigo, &aperto::meu_nome());
     let inicio = Instant::now();
@@ -399,12 +375,18 @@ pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str
             ultimo = Some(Instant::now());
         }
         em.bombeia()?;
-        if let Some(p) = std::iter::from_fn(|| em.outros.pop_front()).find_map(|b| aperto::le_pedido(&b)) {
+        if let Some(p) =
+            std::iter::from_fn(|| em.outros.pop_front()).find_map(|b| aperto::le_pedido(&b))
+        {
             break p;
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let nome = if pedido.nome.is_empty() { "(sem nome)".to_string() } else { pedido.nome.clone() };
+    let nome = if pedido.nome.is_empty() {
+        "(sem nome)".to_string()
+    } else {
+        pedido.nome.clone()
+    };
 
     let (cifra, modo) = match pedido.modo {
         aperto::MODO_SENHA => {
@@ -427,7 +409,11 @@ pub fn aperto_de_mao(em: &mut Emissor, id: &Identidade, codigo: u32, senha: &str
                 let pid = u64::from_le_bytes(crate::config::aleatorio::<8>());
                 {
                     let mut e = estado.lock().unwrap();
-                    e.pedido = Some(PedidoAceite { nome: nome.clone(), de: par, id: pid });
+                    e.pedido = Some(PedidoAceite {
+                        nome: nome.clone(),
+                        de: par,
+                        id: pid,
+                    });
                     e.decisao = None;
                 }
                 let inicio = Instant::now();
@@ -486,10 +472,22 @@ pub struct PedidoAceite {
 pub struct EstadoAnfitriao {
     pub codigo: u32,
     pub senha: String,
+    /// A senha é mantida pelo anfitrião e não enviada à janela do usuário via IPC.
+    pub senha_configurada: bool,
+    /// O agente abriu o socket UDP e está pronto para ser encontrado.
+    pub anfitriao_ativo: bool,
     /// Texto curto pra tela inicial ("pronto", "sem contato com o ponto de encontro"…).
     pub situacao: String,
     /// Quem está acessando agora (endereço, nome).
     pub em_sessao: Option<(SocketAddr, String)>,
+    pub audio_status: String,
+    /// Histórico efêmero da sessão atual; nunca grava mensagens no disco.
+    pub chat: VecDeque<crate::social::LinhaChat>,
+    /// Mensagens escritas na janela do anfitrião, aguardando o loop de rede.
+    pub chat_saida: VecDeque<String>,
+    /// Pacotes de extensão recebidos e escritos pelo Silli aberto na sessão do usuário.
+    pub extensoes: VecDeque<Vec<u8>>,
+    pub extensoes_saida: VecDeque<Vec<u8>>,
     /// Alguém pediu pra entrar sem senha: a janela pergunta.
     pub pedido: Option<PedidoAceite>,
     /// Resposta da janela: (id do pedido, aceitou?).
@@ -498,16 +496,24 @@ pub struct EstadoAnfitriao {
     pub encerrar: Arc<AtomicBool>,
 }
 
-/// Fica pra sempre: registra o código a cada 5 s e atende cada CHAMADA (uma sessão por vez).
-pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptura, aceitar_tudo: bool) {
-    let (sock, lan_ativa) = match UdpSocket::bind(("0.0.0.0", PORTA_LAN)) {
-        Ok(sock) => (sock, true),
-        Err(e) => {
-            eprintln!("anfitrião: descoberta LAN indisponível em UDP {PORTA_LAN}: {e}");
-            let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { return };
-            (sock, false)
-        }
-    };
+/// Usa o mapeamento UDP já anunciado ao ponto de encontro para iniciar a sessão.
+fn conecta_chamada(
+    sock_registrado: &UdpSocket,
+    candidatos: &[SocketAddr],
+    cfg: ConfigEmissor,
+    limite: Duration,
+) -> io::Result<Emissor> {
+    // try_clone mantém a porta/mapeamento anunciado ao ponto de encontro.
+    Emissor::conecta_algum(sock_registrado.try_clone()?, candidatos, cfg, limite)
+}
+
+/// Registra o código a cada 5 s e atende uma sessão por vez pelo mesmo socket.
+pub fn roda(
+    mut cfg: Config,
+    estado: Arc<Mutex<EstadoAnfitriao>>,
+    cap: CfgCaptura,
+    aceitar_tudo: bool,
+) {
     let atualiza = |f: &dyn Fn(&mut EstadoAnfitriao)| {
         if let Ok(mut e) = estado.lock() {
             f(&mut e);
@@ -516,25 +522,47 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
     atualiza(&|e| {
         e.codigo = cfg.codigo;
         e.senha = cfg.senha.clone();
-        e.situacao = if lan_ativa { "pronto na rede local" } else { "procurando o ponto de encontro…" }.into();
+        e.senha_configurada = !cfg.senha.trim().is_empty();
+        e.situacao = "procurando o ponto de encontro…".into();
     });
     let chave = Identidade::de_semente(cfg.identidade).publica();
-    let (tx_pontos, rx_pontos) = std::sync::mpsc::channel();
     let pontos_cfg = cfg.pontos.clone();
+    let (tx_pontos, rx_pontos) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let pontos: Vec<SocketAddr> = pontos_cfg.iter().filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO)).collect();
+        let pontos: Vec<_> = pontos_cfg
+            .iter()
+            .filter_map(|p| resolve(p, silli_ponto::PORTA_PADRAO))
+            .collect();
         let _ = tx_pontos.send(pontos);
     });
     let mut pontos = Vec::new();
+    let liga = |porta| abre(SocketAddr::from(([0, 0, 0, 0], porta)), 4 << 20, 256 << 10);
+    let (sock, local_ativo) = match liga(silli_ponto::PORTA_LAN) {
+        Ok(sock) => (sock, true),
+        Err(erro) => {
+            registro::conexao(&format!("descoberta LAN indisponível: {erro}"));
+            let Ok(sock) = liga(0) else { return };
+            (sock, false)
+        }
+    };
+    atualiza(&|e| {
+        e.anfitriao_ativo = true;
+        if local_ativo {
+            e.situacao = "pronto na rede local".into();
+        }
+    });
     let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
     let porta = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+    registro::conexao(&format!(
+        "anfitrião: socket de registro e sessão UDP {porta}"
+    ));
     let mut ultimo_registro: Option<Instant> = None;
     let mut ultima_resposta: Option<Instant> = None;
     let mut atendidos: HashSet<u32> = HashSet::new();
     let mut redes = crate::lan::SubRedes::locais();
-    let mut oferta_lan: Option<(SocketAddr, u32, Instant)> = None;
+    let mut oferta: Option<(SocketAddr, u32, Instant)> = None;
     let mut ultima_oferta: Option<Instant> = None;
-    let ocupado = Arc::new(AtomicBool::new(false));
+    let mut sessao_em_andamento: Option<std::thread::JoinHandle<()>> = None;
     let falhas: Falhas = Arc::default();
     let mut buf = [0u8; 1500];
 
@@ -543,61 +571,126 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
             pontos = resolvidos;
             ultimo_registro = None;
         }
+        if crate::servico::parando() {
+            estado
+                .lock()
+                .unwrap()
+                .encerrar
+                .store(true, Ordering::Relaxed);
+            if let Some(worker) = sessao_em_andamento.take() {
+                let _ = worker.join();
+            }
+            atualiza(&|e| e.anfitriao_ativo = false);
+            return;
+        }
+        if sessao_em_andamento
+            .as_ref()
+            .is_some_and(|s| s.is_finished())
+        {
+            if sessao_em_andamento.take().unwrap().join().is_err() {
+                atualiza(&|e| {
+                    e.em_sessao = None;
+                    e.pedido = None;
+                    e.situacao = "sessão interrompida; pronto pra receber acesso".into();
+                });
+            }
+            // O transporte usa nonblocking no mesmo socket. Restaura o modo do registro.
+            let _ = sock.set_nonblocking(false);
+            let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+        }
         // A cada 5 s: além de manter o código no ar, isso mantém aberto o caminho no NAT por onde a
         // CHAMADA chega. Medido em 05/11: o NAT da rede esqueceu o caminho em menos de ~12 s.
         if ultimo_registro.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
-            if ultimo_registro.is_some() && lan_ativa {
+            if local_ativo {
                 redes = crate::lan::SubRedes::locais();
             }
             for p in &pontos {
                 let locais = candidato_local(*p, porta);
-                let _ = sock.send_to(&Msg::Registra { codigo: cfg.codigo, dono: cfg.dono, chave, locais }.bytes(), p);
+                let _ = sock.send_to(
+                    &Msg::Registra {
+                        codigo: cfg.codigo,
+                        dono: cfg.dono,
+                        chave,
+                        locais,
+                    }
+                    .bytes(),
+                    p,
+                );
             }
             ultimo_registro = Some(Instant::now());
-            if !ocupado.load(Ordering::Relaxed) && (ultima_resposta.is_some_and(|t| t.elapsed() > Duration::from_secs(20)) || pontos.is_empty()) {
-                atualiza(&|e| e.situacao = if lan_ativa { "pronto na rede local" } else { "sem contato com o ponto de encontro" }.into());
+            if sessao_em_andamento.is_none()
+                && (ultima_resposta.is_some_and(|t| t.elapsed() > Duration::from_secs(20))
+                    || pontos.is_empty())
+            {
+                atualiza(&|e| {
+                    e.situacao = if local_ativo {
+                        "pronto na rede local"
+                    } else {
+                        "sem contato com o ponto de encontro"
+                    }
+                    .into()
+                });
             }
         }
-        let Ok((n, de)) = sock.recv_from(&mut buf) else { continue };
-        let (lista, local) = match Msg::le(&buf[..n]) {
+        // Durante a sessão, somente o transporte recebe neste socket. O registro continua enviando
+        // os heartbeats acima, mas não pode roubar OLA_RESP, autenticação ou entrada do par.
+        if sessao_em_andamento.is_some() {
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        }
+        let Ok((n, de)) = sock.recv_from(&mut buf) else {
+            continue;
+        };
+        let (pedido, lista, local) = match Msg::le(&buf[..n]) {
             Some(Msg::ProcuraLan { codigo, pedido })
-                if lan_ativa && codigo == cfg.codigo && redes.contem_par(de)
-                    && !ocupado.load(Ordering::Relaxed) =>
+                if local_ativo && codigo == cfg.codigo && redes.contem_par(de) =>
             {
-                let mesma = oferta_lan.is_some_and(|(par, id, t)| {
-                    par == de && id == pedido && t.elapsed() < crate::lan::ESPERA
-                });
-                let disponivel = oferta_lan.is_none_or(|(_, _, t)| t.elapsed() >= crate::lan::ESPERA);
-                if (mesma || disponivel) && ultima_oferta.is_none_or(|t| t.elapsed() >= crate::lan::REPETE / 2) {
+                let ativa = oferta.filter(|(_, _, t)| t.elapsed() < crate::lan::ESPERA);
+                if ativa.is_none_or(|(p, id, _)| p == de && id == pedido)
+                    && ultima_oferta.is_none_or(|t| t.elapsed() >= crate::lan::REPETE / 2)
+                {
                     let agora = Instant::now();
-                    if !mesma {
-                        oferta_lan = Some((de, pedido, agora));
-                    }
+                    oferta = ativa.or(Some((de, pedido, agora)));
                     ultima_oferta = Some(agora);
-                    let _ = sock.send_to(&Msg::EncontradoLan { codigo, pedido, chave }.bytes(), de);
+                    let _ = sock.send_to(
+                        &Msg::EncontradoLan {
+                            codigo,
+                            pedido,
+                            chave,
+                        }
+                        .bytes(),
+                        de,
+                    );
                 }
                 continue;
             }
             Some(Msg::ChamadaLan { codigo, pedido })
-                if lan_ativa && codigo == cfg.codigo
-                    && oferta_lan.is_some_and(|(par, id, t)| {
-                        par == de && id == pedido && t.elapsed() < crate::lan::ESPERA
+                if local_ativo
+                    && codigo == cfg.codigo
+                    && oferta.is_some_and(|(p, id, t)| {
+                        p == de && id == pedido && t.elapsed() < crate::lan::ESPERA
                     }) =>
             {
-                oferta_lan = None;
-                (vec![de], true)
+                oferta = None;
+                (pedido, vec![de], true)
             }
-            Some(Msg::Registrado { situacao: OK, publico }) if pontos.contains(&de) => {
+            Some(Msg::Registrado {
+                situacao: OK,
+                publico,
+            }) if pontos.contains(&de) => {
                 if ultima_resposta.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
-                    println!("anfitrião: código {} registrado (o ponto me vê como {publico})", silli_ponto::formata_codigo(cfg.codigo));
+                    println!(
+                        "anfitrião: código {} registrado (o ponto me vê como {publico})",
+                        silli_ponto::formata_codigo(cfg.codigo)
+                    );
                 }
                 ultima_resposta = Some(Instant::now());
-                if !ocupado.load(Ordering::Relaxed) {
-                    atualiza(&|e| e.situacao = "pronto pra receber acesso".into());
-                }
+                atualiza(&|e| e.situacao = "pronto pra receber acesso".into());
                 continue;
             }
-            Some(Msg::Registrado { situacao: EM_USO, .. }) if pontos.contains(&de) => {
+            Some(Msg::Registrado {
+                situacao: EM_USO, ..
+            }) if pontos.contains(&de) => {
                 // Código de outro PC: sorteia outro e registra de novo.
                 cfg.codigo = crate::config::gera_codigo();
                 let _ = cfg.salva();
@@ -606,20 +699,46 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
                 ultimo_registro = None;
                 continue;
             }
-            Some(Msg::Chamada { codigo, pedido, candidatos }) if pontos.contains(&de) && codigo == cfg.codigo => {
-                if ocupado.load(Ordering::Relaxed) || !atendidos.insert(pedido) {
+            Some(Msg::Chamada {
+                codigo,
+                pedido,
+                candidatos,
+            }) if codigo == cfg.codigo && pontos.contains(&de) => {
+                if !atendidos.insert(pedido) {
                     continue;
                 }
-                println!("anfitrião: chamada (pedido {pedido}) — tentando {candidatos:?}");
-                (candidatos.into_iter().map(SocketAddr::V4).collect(), false)
+                (
+                    pedido,
+                    candidatos.into_iter().map(SocketAddr::V4).collect(),
+                    false,
+                )
             }
             _ => continue,
         };
-        if ocupado.swap(true, Ordering::Relaxed) {
-            continue;
-        }
-        let (estado2, ocupado2, cap2, senha, cod, semente, falhas2) = (estado.clone(), ocupado.clone(), cap.clone(), cfg.senha.clone(), cfg.codigo, cfg.identidade, falhas.clone());
-        std::thread::spawn(move || {
+        println!("anfitrião: chamada (pedido {pedido}) — tentando {lista:?}");
+        registro::conexao(&format!(
+            "anfitrião: chamada {pedido}; porta {porta}; candidatos {lista:?}"
+        ));
+        let socket_sessao = match sock.try_clone() {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("anfitrião: não duplicou o socket registrado: {e}");
+                continue;
+            }
+        };
+        let senha = estado
+            .lock()
+            .map(|e| e.senha.clone())
+            .unwrap_or_else(|_| cfg.senha.clone());
+        let (estado2, cap2, cod, semente, falhas2) = (
+            estado.clone(),
+            cap.clone(),
+            cfg.codigo,
+            cfg.identidade,
+            falhas.clone(),
+        );
+        atualiza(&|e| e.situacao = "abrindo conexão direta…".into());
+        sessao_em_andamento = Some(std::thread::spawn(move || {
             let marca = |s: String, quem: Option<(SocketAddr, String)>| {
                 if let Ok(mut e) = estado2.lock() {
                     e.situacao = s;
@@ -627,28 +746,191 @@ pub fn roda(mut cfg: Config, estado: Arc<Mutex<EstadoAnfitriao>>, cap: CfgCaptur
                 }
             };
             let r = (|| -> io::Result<()> {
-                let s = abre(SocketAddr::from(([0, 0, 0, 0], 0)), 4 << 20, 256 << 10)?;
-                let prazo_rede = if local { Duration::from_millis(400) } else { Duration::from_secs(6) };
-                let prazo_aperto = if local { Duration::from_millis(700) } else { Duration::from_secs(8) };
-                let mut em = Emissor::conecta_algum(s, &lista, config_emissor(cap2.mbps), prazo_rede)?;
+                let mut em = conecta_chamada(
+                    &socket_sessao,
+                    &lista,
+                    config_emissor(cap2.mbps),
+                    if local {
+                        Duration::from_millis(400)
+                    } else {
+                        Duration::from_secs(6)
+                    },
+                )?;
                 let par = em.par();
+                registro::conexao(&format!("anfitrião: transporte conectado a {par}"));
                 marca(format!("{par} está tentando entrar…"), None);
                 let id = Identidade::de_semente(semente);
-                let Some(nome) = aperto_de_mao(&mut em, &id, cod, &senha, &estado2, &falhas2, aceitar_tudo, prazo_aperto)? else {
+                let Some(nome) = aperto_de_mao(
+                    &mut em,
+                    &id,
+                    cod,
+                    &senha,
+                    &estado2,
+                    &falhas2,
+                    aceitar_tudo,
+                    if local {
+                        Duration::from_millis(700)
+                    } else {
+                        Duration::from_secs(8)
+                    },
+                )?
+                else {
                     return Ok(());
                 };
+                if let Ok(mut e) = estado2.lock() {
+                    e.chat.clear();
+                    e.chat_saida.clear();
+                    e.extensoes.clear();
+                    e.extensoes_saida.clear();
+                }
                 let parar = estado2.lock().unwrap().encerrar.clone();
                 parar.store(false, Ordering::Relaxed);
-                marca(format!("{nome} ({par}) está acessando este PC"), Some((par, nome.clone())));
-                let r = sessao(em, cap2, 0, 0.0, &parar);
+                marca(
+                    format!("{nome} ({par}) está acessando este PC"),
+                    Some((par, nome.clone())),
+                );
+                let r = sessao(em, cap2, 0, 0.0, &parar, Some(estado2.clone()));
                 registro::anota(par, &nome, "-", "saiu");
                 r
             })();
             if let Err(e) = r {
+                registro::conexao(&format!("anfitrião: sessão terminou com erro: {e}"));
                 println!("anfitrião: sessão terminou com erro: {e}");
             }
             marca("pronto pra receber acesso".into(), None);
-            ocupado2.store(false, Ordering::Relaxed);
+        }));
+    }
+}
+
+#[cfg(test)]
+mod testes_conexao {
+    use super::*;
+    use silli_transporte::pacote::{le_ola, OLA, OLA_RESP, SONDA_NAT};
+    use silli_transporte::receptor::{EventoRx, Receptor};
+    use std::sync::mpsc;
+
+    #[test]
+    fn transporte_cifrado_continua_vivo_sem_captura_por_mais_de_dois_segundos() {
+        use silli_transporte::cifra::Cifra;
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = socket.local_addr().unwrap();
+        let mut rx = Receptor::new(socket);
+        let host = std::thread::spawn(move || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let mut em = Emissor::conecta(socket, local, ConfigEmissor::default()).unwrap();
+            em.ativa_cifra(Cifra::nova([3; 32], [4; 32]));
+            // No encoders: capture cannot produce a first frame. Heartbeats must still run.
+            sessao(
+                em,
+                CfgCaptura {
+                    encoders: vec![],
+                    ..Default::default()
+                },
+                0,
+                3.2,
+                &AtomicBool::new(false),
+                None,
+            )
+            .unwrap();
         });
+        let start = Instant::now();
+        let mut connected = false;
+        while start.elapsed() < Duration::from_secs(4) && !host.is_finished() {
+            for event in rx.passo(Duration::from_millis(10)).unwrap() {
+                match event {
+                    EventoRx::NovaSessao(_, _) => {
+                        connected = true;
+                        rx.prepara_cifra(Cifra::nova([4; 32], [3; 32]));
+                    }
+                    EventoRx::FimSessao(_) => panic!("captura indisponível derrubou a sessão"),
+                    _ => {}
+                }
+            }
+        }
+        host.join().unwrap();
+        assert!(connected);
+        assert!(rx.cifrado());
+        assert!(rx.sessao.is_some());
+    }
+
+    #[test]
+    fn conexao_preserva_endpoint_registrado_e_abre_filtro_do_receptor() {
+        let ponto = UdpSocket::bind("127.0.0.1:0").unwrap();
+        ponto
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let registrado = UdpSocket::bind("127.0.0.1:0").unwrap();
+        registrado
+            .send_to(b"registro", ponto.local_addr().unwrap())
+            .unwrap();
+        let mut buf = [0; 64];
+        let (_, endpoint_registrado) = ponto.recv_from(&mut buf).unwrap();
+
+        let socket_receptor = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let endpoint_receptor = socket_receptor.local_addr().unwrap();
+        let mut receptor = Receptor::new(socket_receptor);
+        let filtro = UdpSocket::bind("127.0.0.1:0").unwrap();
+        filtro
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let endpoint_filtro = filtro.local_addr().unwrap();
+        let (tx_bloqueou, rx_bloqueou) = mpsc::channel();
+        let proxy = std::thread::spawn(move || {
+            let mut aberto = false;
+            let mut bloqueou_primeiro = false;
+            let inicio = Instant::now();
+            let mut buf = [0; 1500];
+            while inicio.elapsed() < Duration::from_secs(3) {
+                let Ok((n, de)) = filtro.recv_from(&mut buf) else {
+                    continue;
+                };
+                if de == endpoint_receptor && &buf[..n] == SONDA_NAT {
+                    aberto = true;
+                } else if matches!(le_ola(&buf[..n]), Some((OLA, _))) {
+                    // Um socket novo muda a origem e invalida o endereço visto no registro.
+                    assert_eq!(de, endpoint_registrado, "a sessão trocou a porta anunciada");
+                    if aberto {
+                        filtro.send_to(&buf[..n], endpoint_receptor).unwrap();
+                    } else if !bloqueou_primeiro {
+                        bloqueou_primeiro = true;
+                        tx_bloqueou.send(()).unwrap();
+                    }
+                } else if de == endpoint_receptor
+                    && matches!(le_ola(&buf[..n]), Some((OLA_RESP, _)))
+                {
+                    assert!(aberto && bloqueou_primeiro);
+                    filtro.send_to(&buf[..n], endpoint_registrado).unwrap();
+                    return;
+                }
+            }
+            panic!("negociação não atravessou o filtro UDP simulado");
+        });
+
+        let socket_sessao = registrado.try_clone().unwrap();
+        let host = std::thread::spawn(move || {
+            conecta_chamada(
+                &socket_sessao,
+                &[endpoint_filtro],
+                ConfigEmissor::default(),
+                Duration::from_secs(2),
+            )
+        });
+        // Receber passivamente não abre o filtro; é preciso enviar pelo socket do receptor.
+        rx_bloqueou.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(receptor.abre_caminhos(&[endpoint_filtro]), 1);
+        let inicio = Instant::now();
+        let mut conectou = false;
+        while inicio.elapsed() < Duration::from_secs(2) && !conectou {
+            conectou = receptor
+                .passo(Duration::from_millis(20))
+                .unwrap()
+                .iter()
+                .any(|ev| matches!(ev, EventoRx::NovaSessao(_, _)));
+        }
+        assert!(conectou);
+        let emissor = host.join().unwrap().unwrap();
+        assert_eq!(emissor.par(), endpoint_filtro);
+        proxy.join().unwrap();
+        assert_eq!(registrado.local_addr().unwrap(), endpoint_registrado);
     }
 }

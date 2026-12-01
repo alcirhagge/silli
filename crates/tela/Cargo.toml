@@ -2,15 +2,17 @@
 name = "silli"
 version = "0.1.0"
 edition = "2021"
-description = "Silli: acesso remoto direto pela rede do ISP. Mostra o codigo deste PC, acessa outro por codigo + senha."
 build = "build.rs"
+description = "Silli: acesso remoto direto pela rede do ISP. Mostra o codigo deste PC, acessa outro por codigo + senha."
 
 [dependencies]
 silli-transporte = { path = "../transporte" }
 silli-ponto = { path = "../ponto" }
 socket2 = "0.5"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
+openh264 = { version = "0.9.9", default-features = false, features = ["source"] }
 libloading = "0.9"
+opus2 = { version = "0.4", features = ["bundled"] }
 raw-window-handle = "0.6"
 hmac = "0.13"
 sha2 = "0.11"
@@ -26,7 +28,6 @@ cc = "1.2"
 version = "0.62"
 features = [
     "Win32_Foundation",
-    "Win32_NetworkManagement_IpHelper",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Direct3D",
@@ -40,6 +41,9 @@ features = [
     "Win32_System_Threading",
     "Win32_System_Performance",
     "Win32_System_Console",
+    "Win32_System_Com",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_NetworkManagement_IpHelper",
     "Win32_Security",
     "Win32_Security_Cryptography",
 ]

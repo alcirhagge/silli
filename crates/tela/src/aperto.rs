@@ -101,7 +101,8 @@ fn transcrito(temp_pc: &[u8; 32], nonce: &[u8; 16], temp_quem_ve: &[u8; 32]) -> 
 }
 
 fn prova(senha: &str, th: &[u8; 32], codigo: u32) -> [u8; 32] {
-    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(senha.trim().as_bytes()).expect("HMAC aceita qualquer chave");
+    let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(senha.trim().as_bytes())
+        .expect("HMAC aceita qualquer chave");
     m.update(th);
     m.update(&codigo.to_le_bytes());
     m.finalize().into_bytes().into()
@@ -115,7 +116,8 @@ fn chaves(compartilhado: &[u8; 32], th: &[u8; 32], senha: Option<&str>) -> ([u8;
     }
     let hk = Hkdf::<Sha256>::new(Some(th), &ikm);
     let mut okm = [0u8; 64];
-    hk.expand(b"silli chaves de sessao v1", &mut okm).expect("64 bytes cabem no HKDF");
+    hk.expand(b"silli chaves de sessao v1", &mut okm)
+        .expect("64 bytes cabem no HKDF");
     (okm[..32].try_into().unwrap(), okm[32..].try_into().unwrap())
 }
 
@@ -142,7 +144,13 @@ pub fn desafio(id: &Identidade, codigo: u32, nome: &str) -> Desafio {
     p.extend_from_slice(&assinatura.to_bytes());
     p.push(nome.len() as u8);
     p.extend_from_slice(&nome);
-    Desafio { temp, temp_pub, nonce, codigo, pacote: p }
+    Desafio {
+        temp,
+        temp_pub,
+        nonce,
+        codigo,
+        pacote: p,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -162,21 +170,29 @@ pub fn le_pedido(b: &[u8]) -> Option<Pedido> {
         temp: b[4..36].try_into().ok()?,
         modo: b[36],
         prova: b[37..69].try_into().ok()?,
-        nome: String::from_utf8_lossy(&b[70..70 + n]).chars().filter(|c| !c.is_control()).take(64).collect(),
+        nome: String::from_utf8_lossy(&b[70..70 + n])
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(64)
+            .collect(),
     })
 }
 
 impl Desafio {
     fn th_e_segredo(&self, p: &Pedido) -> ([u8; 32], [u8; 32]) {
         let th = transcrito(&self.temp_pub, &self.nonce, &p.temp);
-        let comp = self.temp.diffie_hellman(&PublicKey::from(p.temp)).to_bytes();
+        let comp = self
+            .temp
+            .diffie_hellman(&PublicKey::from(p.temp))
+            .to_bytes();
         (th, comp)
     }
 
     /// Modo senha: confere a prova (comparação em tempo constante).
     pub fn confere_senha(&self, p: &Pedido, senha: &str) -> bool {
         let (th, _) = self.th_e_segredo(p);
-        let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(senha.trim().as_bytes()).expect("HMAC");
+        let mut m =
+            <Hmac<Sha256> as KeyInit>::new_from_slice(senha.trim().as_bytes()).expect("HMAC");
         m.update(&th);
         m.update(&self.codigo.to_le_bytes());
         m.verify_slice(&p.prova).is_ok()
@@ -229,20 +245,36 @@ pub fn le_desafio(b: &[u8]) -> Option<DesafioRecebido> {
     })
 }
 
-/// Responde ao desafio. `chave_pc` = identidade que o ponto de encontro entregou (None só no modo
-/// direto de teste). `senha` vazia → pede aceite. Devolve o pacote PEDIDO e a cifra deste lado.
-pub fn responde(d: &DesafioRecebido, chave_pc: Option<[u8; 32]>, codigo: u32, senha: &str, nome: &str) -> Result<(Vec<u8>, Cifra), &'static str> {
-    if let Some(k) = chave_pc {
-        let vk = VerifyingKey::from_bytes(&k).map_err(|_| "a identidade do PC veio inválida do ponto de encontro")?;
-        vk.verify_strict(&msg_assinada(&d.temp_pc, &d.nonce, codigo, &d.nome_bytes), &Signature::from_bytes(&d.assinatura))
-            .map_err(|_| "a identidade do outro PC NÃO confere — conexão abortada (possível interceptação)")?;
-    }
+/// Responde ao desafio. A identidade do PC acessado deve ter vindo do ponto de encontro e a
+/// assinatura do desafio precisa validá-la. `senha` vazia → pede aceite explícito.
+pub fn responde(
+    d: &DesafioRecebido,
+    chave_pc: Option<[u8; 32]>,
+    codigo: u32,
+    senha: &str,
+    nome: &str,
+) -> Result<(Vec<u8>, Cifra), &'static str> {
+    let k =
+        chave_pc.ok_or("o ponto de encontro não confirmou a identidade do PC; conexão abortada")?;
+    let vk = VerifyingKey::from_bytes(&k)
+        .map_err(|_| "a identidade do PC veio inválida do ponto de encontro")?;
+    vk.verify_strict(
+        &msg_assinada(&d.temp_pc, &d.nonce, codigo, &d.nome_bytes),
+        &Signature::from_bytes(&d.assinatura),
+    )
+    .map_err(|_| {
+        "a identidade do outro PC NÃO confere — conexão abortada (possível interceptação)"
+    })?;
     let temp = StaticSecret::from(aleatorio::<32>());
     let temp_pub = PublicKey::from(&temp).to_bytes();
     let th = transcrito(&d.temp_pc, &d.nonce, &temp_pub);
     let comp = temp.diffie_hellman(&PublicKey::from(d.temp_pc)).to_bytes();
     let senha = senha.trim();
-    let (modo, pv, s) = if senha.is_empty() { (MODO_ACEITE, [0u8; 32], None) } else { (MODO_SENHA, prova(senha, &th, codigo), Some(senha)) };
+    let (modo, pv, s) = if senha.is_empty() {
+        (MODO_ACEITE, [0u8; 32], None)
+    } else {
+        (MODO_SENHA, prova(senha, &th, codigo), Some(senha))
+    };
     let (pc_qv, qv_pc) = chaves(&comp, &th, s);
     let mut p = cab(PROVA);
     p.extend_from_slice(&temp_pub);
@@ -256,25 +288,42 @@ pub fn responde(d: &DesafioRecebido, chave_pc: Option<[u8; 32]>, codigo: u32, se
 
 /// "usuário @ PC" pra mostrar no pedido de aceite.
 pub fn meu_nome() -> String {
-    format!("{} @ {}", std::env::var("USERNAME").unwrap_or_default(), std::env::var("COMPUTERNAME").unwrap_or_default())
+    format!(
+        "{} @ {}",
+        std::env::var("USERNAME").unwrap_or_default(),
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    )
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
 
-    fn conversa(senha_qv: &str, senha_pc: &str, chave_certa: bool) -> Result<(bool, bool), &'static str> {
+    fn conversa(
+        senha_qv: &str,
+        senha_pc: &str,
+        chave_certa: bool,
+    ) -> Result<(bool, bool), &'static str> {
         let id = Identidade::de_semente([7; 32]);
         let outro = Identidade::de_semente([8; 32]);
         let d = desafio(&id, 123_456_789, "alcir @ PC-CASA");
         let rec = le_desafio(&d.pacote).unwrap();
         assert_eq!(rec.nome(), "alcir @ PC-CASA");
-        let chave = if chave_certa { id.publica() } else { outro.publica() };
-        let (pedido_b, mut cifra_qv) = responde(&rec, Some(chave), 123_456_789, senha_qv, "fulano @ PC")?;
+        let chave = if chave_certa {
+            id.publica()
+        } else {
+            outro.publica()
+        };
+        let (pedido_b, mut cifra_qv) =
+            responde(&rec, Some(chave), 123_456_789, senha_qv, "fulano @ PC")?;
         let pedido = le_pedido(&pedido_b).unwrap();
         assert_eq!(pedido.nome, "fulano @ PC");
         let senha_ok = pedido.modo == MODO_SENHA && d.confere_senha(&pedido, senha_pc);
-        let s = if pedido.modo == MODO_SENHA { Some(senha_pc) } else { None };
+        let s = if pedido.modo == MODO_SENHA {
+            Some(senha_pc)
+        } else {
+            None
+        };
         let mut cifra_pc = d.cifra(&pedido, s);
         // as cifras dos dois lados conversam?
         let ida = cifra_pc.sela(b"imagem");
@@ -303,5 +352,13 @@ mod testes {
     #[test]
     fn identidade_falsa_aborta() {
         assert!(conversa("abcd-efgh", "abcd-efgh", false).is_err());
+    }
+
+    #[test]
+    fn identidade_ausente_aborta() {
+        let id = Identidade::de_semente([7; 32]);
+        let d = desafio(&id, 123_456_789, "pc remoto");
+        let recebido = le_desafio(&d.pacote).unwrap();
+        assert!(responde(&recebido, None, 123_456_789, "", "local").is_err());
     }
 }

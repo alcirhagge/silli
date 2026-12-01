@@ -1,0 +1,28 @@
+﻿Silli 0.1.0 — Build 18 — Windows x64
+
+Instale a Build 18 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
+
+Áudio: na barra da sessão, abra Áudio > Ouvir áudio do PC acessado. Silenciar PC acessado vem marcado: você escuta aqui enquanto os alto-falantes de lá ficam mudos. Ao desligar o áudio ou desconectar normalmente, o estado anterior de mute é restaurado. O volume do menu ajusta somente o que você escuta. A captura usa a saída padrão do Windows, sem microfone.
+
+Teclado: mantenha a janela do Silli em foco. Ctrl+Alt+Enter alterna tela cheia; Ctrl+Alt+M troca monitor. A barra tem Ctrl+Alt+Del para computadores cuja política permite sequência de segurança via serviço. O Silli não modifica essa política.
+
+O instalador configura o serviço SilliHost, a janela no logon e a regra de entrada UDP. Ao desbloquear o PC, use as credenciais normais do Windows. A conexão no bloqueio e durante UAC deve ser testada no PC de destino. A captura atende a sessão ligada ao console físico.
+
+Fechar a janela minimiza. Sair do Silli para também o serviço até você abrir o aplicativo novamente ou reiniciar o Windows.
+
+O vídeo de envio usa Media Foundation/GPU. Na recepção, o Silli usa as bibliotecas FFmpeg LGPL incluídas no instalador e tenta decodificar por D3D11VA; se o driver ou o formato não suportar aceleração, usa CPU. A barra da sessão mostra “D3D11VA” ou “CPU”. O Silli chama libavcodec diretamente e não inicia ffmpeg.exe. O áudio usa WASAPI e Opus embutido.
+
+Esta build de teste não tem assinatura digital. A pasta licenses inclui as licenças, a identificação do build LGPL e o código-fonte correspondente do FFmpeg.
+
+Para remover, use Configurações > Aplicativos > Silli. A configuração permanece para uma reinstalação.
+
+Diagnóstico de vídeo: abra Diagnóstico na barra para ver resolução, decodificador, luma e erros do OpenGL. A opção Decodificar por CPU troca o modo durante a sessão. A imagem volta quando chegar o próximo quadro-chave.
+Descoberta local: o Silli procura primeiro na subrede IPv4 e usa o ponto de encontro quando a busca local falha. Instale a Build 17 nos dois PCs para usar a descoberta local.
+
+
+
+Diagnóstico de mouse e teclado: após um clique ou uma tecla, abra Diagnóstico. Com a Build 17 nos dois PCs, a barra mostra o que o anfitrião e o Windows informaram sobre a última entrada.
+
+
+Atualizações: quem já tem a Build 17 ou mais nova atualiza por Verificar agora. Versões anteriores precisam instalar esta build manualmente uma vez.
+

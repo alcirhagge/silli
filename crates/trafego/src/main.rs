@@ -43,13 +43,21 @@ fn main() -> ExitCode {
 }
 
 fn opcao<'a>(args: &'a [String], nome: &str) -> Option<&'a str> {
-    args.iter().position(|a| a == nome).and_then(|i| args.get(i + 1)).map(String::as_str)
+    args.iter()
+        .position(|a| a == nome)
+        .and_then(|i| args.get(i + 1))
+        .map(String::as_str)
 }
 
 fn num<T: std::str::FromStr>(args: &[String], nome: &str, padrao: T) -> io::Result<T> {
     match opcao(args, nome) {
         None => Ok(padrao),
-        Some(v) => v.parse().map_err(|_| io::Error::new(ErrorKind::InvalidInput, format!("valor inválido em {nome}: {v}"))),
+        Some(v) => v.parse().map_err(|_| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("valor inválido em {nome}: {v}"),
+            )
+        }),
     }
 }
 
@@ -68,10 +76,16 @@ fn ms(us: u64) -> String {
 // ---------------------------------------------------------------- envia
 
 fn envia(args: &[String]) -> io::Result<()> {
-    let alvo_txt = args.first().filter(|a| !a.starts_with("--")).ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "faltou o IP"))?;
+    let alvo_txt = args
+        .first()
+        .filter(|a| !a.starts_with("--"))
+        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "faltou o IP"))?;
     let alvo: SocketAddr = match alvo_txt.parse() {
         Ok(a) => a,
-        Err(_) => (alvo_txt.as_str(), PORTA).to_socket_addrs()?.find(|a| a.is_ipv4()).ok_or_else(|| io::Error::new(ErrorKind::NotFound, "IP inválido"))?,
+        Err(_) => (alvo_txt.as_str(), PORTA)
+            .to_socket_addrs()?
+            .find(|a| a.is_ipv4())
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "IP inválido"))?,
     };
     let max: f64 = num(args, "--max", 100.0)?;
     let inicial: f64 = num(args, "--inicial", 10.0)?;
@@ -82,15 +96,36 @@ fn envia(args: &[String]) -> io::Result<()> {
     let chave_cheia = opcao(args, "--chave") == Some("cheia");
 
     let sock = abre(SocketAddr::from(([0, 0, 0, 0], 0)), 4 << 20, 256 << 10)?;
-    let cfg = ConfigEmissor { inicial_bps: inicial * 1e6, min_bps: 1e6, max_bps: max * 1e6, ritmo, perda_sim, pular_acima_ms: Some(50.0) };
-    let mut em = Emissor::conecta(sock, alvo, cfg).map_err(|e| io::Error::new(e.kind(), format!("{e} (está com `silli-trafego recebe`?)")))?;
+    let cfg = ConfigEmissor {
+        inicial_bps: inicial * 1e6,
+        min_bps: 1e6,
+        max_bps: max * 1e6,
+        ritmo,
+        perda_sim,
+        pular_acima_ms: Some(50.0),
+    };
+    let mut em = Emissor::conecta(sock, alvo, cfg)
+        .map_err(|e| io::Error::new(e.kind(), format!("{e} (está com `silli-trafego recebe`?)")))?;
 
     println!("silli-trafego → {alvo} · {fps:.0} quadros/s · começa em {inicial:.0} Mbps, teto {max:.0} Mbps · {segundos:.0} s");
-    println!("  ritmo {ritmo:.1}× · quadro-chave {}", if chave_cheia { "cheio (4× a cada 2 s)" } else { "diluído (intra-refresh)" });
+    println!(
+        "  ritmo {ritmo:.1}× · quadro-chave {}",
+        if chave_cheia {
+            "cheio (4× a cada 2 s)"
+        } else {
+            "diluído (intra-refresh)"
+        }
+    );
     if perda_sim > 0.0 {
-        println!("  (descartando {:.1}% dos pacotes de propósito)", perda_sim * 100.0);
+        println!(
+            "  (descartando {:.1}% dos pacotes de propósito)",
+            perda_sim * 100.0
+        );
     }
-    println!("  {:>4} {:>8} {:>8} {:>5} {:>7} {:>7} {:>7} {:>7}", "t", "alvo", "saiu", "fec", "perda", "fila", "rtt", "estado");
+    println!(
+        "  {:>4} {:>8} {:>8} {:>5} {:>7} {:>7} {:>7} {:>7}",
+        "t", "alvo", "saiu", "fec", "perda", "fila", "rtt", "estado"
+    );
 
     let mut sorteio: u64 = em.sessao as u64 * 0x2545_F491_4F6C_DD1D | 1;
     let mut aleat = move || {
@@ -121,7 +156,11 @@ fn envia(args: &[String]) -> io::Result<()> {
             }
             let media = em.ctl.alvo_bps / fps / 8.0 / (1.0 + em.ctl.fec);
             let chave = chave_cheia && numero % (fps as u32 * 2) == 0;
-            let tam = if chave { media * 4.0 } else { media * (0.75 + 0.3 * aleat()) };
+            let tam = if chave {
+                media * 4.0
+            } else {
+                media * (0.75 + 0.3 * aleat())
+            };
             let quadro = vec![(numero & 0xFF) as u8; (tam as usize).max(200)];
             em.envia_quadro(&quadro, t);
             numero += 1;
@@ -159,10 +198,21 @@ fn envia(args: &[String]) -> io::Result<()> {
     rtts_todos.append(&mut em.rtts);
     rtts_todos.sort_unstable();
     let r = em.ultimo_retorno.unwrap_or_default();
-    let media_alvo = if alvos.is_empty() { 0.0 } else { alvos.iter().sum::<f64>() / alvos.len() as f64 };
+    let media_alvo = if alvos.is_empty() {
+        0.0
+    } else {
+        alvos.iter().sum::<f64>() / alvos.len() as f64
+    };
     println!("\nRESUMO (emissor)");
-    println!("  quadros gerados {} · pulados por fila local {} · alvo médio {media_alvo:.1} Mbps", em.quadros_enviados, em.quadros_pulados);
-    println!("  RTT mediana {} ms · p95 {} ms", ms(percentil(&rtts_todos, 0.5)), ms(percentil(&rtts_todos, 0.95)));
+    println!(
+        "  quadros gerados {} · pulados por fila local {} · alvo médio {media_alvo:.1} Mbps",
+        em.quadros_enviados, em.quadros_pulados
+    );
+    println!(
+        "  RTT mediana {} ms · p95 {} ms",
+        ms(percentil(&rtts_todos, 0.5)),
+        ms(percentil(&rtts_todos, 0.95))
+    );
     println!("  o receptor montou {} quadros · {} só graças ao FEC · {} perdidos (veja o resumo do outro lado)", r.quadros_ok, r.recuperados, r.perdidos);
     Ok(())
 }
@@ -174,7 +224,13 @@ fn resumo(s: &mut SessaoRx, atrasos: &mut [u64]) {
     atrasos.sort_unstable();
     let total = s.ok + s.perdidos;
     println!("\nRESUMO (receptor) · sessão {:08x} de {}", s.id, s.par);
-    println!("  {:.0} s · {:.1} Mbps em média · {} quadros montados ({:.1}/s)", dur, s.bytes_total as f64 * 8.0 / 1e6 / dur.max(0.001), s.ok, s.ok as f64 / dur.max(0.001));
+    println!(
+        "  {:.0} s · {:.1} Mbps em média · {} quadros montados ({:.1}/s)",
+        dur,
+        s.bytes_total as f64 * 8.0 / 1e6 / dur.max(0.001),
+        s.ok,
+        s.ok as f64 / dur.max(0.001)
+    );
     println!(
         "  salvos pelo FEC {} ({:.2}%) · perdidos {} ({:.2}%) · pedaços tardios {} · reparo que sobrou {}",
         s.recuperados,
@@ -208,7 +264,10 @@ fn recebe(args: &[String]) -> io::Result<()> {
             match ev {
                 EventoRx::NovaSessao(de, id) => {
                     println!("\n[{de}] nova sessão {id:08x}");
-                    println!("  {:>4} {:>8} {:>8} {:>6} {:>6} {:>8} {:>13}", "t", "chegando", "quadros", "fec", "perd", "fila", "atraso p50/p95");
+                    println!(
+                        "  {:>4} {:>8} {:>8} {:>6} {:>6} {:>8} {:>13}",
+                        "t", "chegando", "quadros", "fec", "perd", "fila", "atraso p50/p95"
+                    );
                     prox_print = agora_us() + 1_000_000;
                     (seg_ok, seg_rec_antes, seg_perd) = (0, 0, 0);
                     atrasos_sessao.clear();

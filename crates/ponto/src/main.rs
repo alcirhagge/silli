@@ -22,13 +22,21 @@ struct Registro {
 }
 
 fn agora() -> String {
-    let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     format!("{:02}:{:02}:{:02}Z", (s / 3600) % 24, (s / 60) % 60, s % 60)
 }
 
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    let porta: u16 = args.iter().position(|a| a == "--porta").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok()).unwrap_or(PORTA_PADRAO);
+    let porta: u16 = args
+        .iter()
+        .position(|a| a == "--porta")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(PORTA_PADRAO);
     let sock = UdpSocket::bind(("0.0.0.0", porta))?;
     sock.set_read_timeout(Some(Duration::from_secs(5)))?;
     println!("{} silli-ponto ouvindo UDP {porta}", agora());
@@ -52,31 +60,74 @@ fn main() -> std::io::Result<()> {
             Ok(x) => x,
             Err(_) => continue,
         };
-        let (Some(de4), Some(msg)) = (v4(de), Msg::le(&buf[..n])) else { continue };
+        let (Some(de4), Some(msg)) = (v4(de), Msg::le(&buf[..n])) else {
+            continue;
+        };
 
         match msg {
-            Msg::Registra { codigo, dono, chave, locais } => {
+            Msg::Registra {
+                codigo,
+                dono,
+                chave,
+                locais,
+            } => {
                 let situacao = match regs.get(&codigo) {
                     Some(r) if r.dono != dono && r.visto.elapsed() < VALIDADE => EM_USO,
                     _ => OK,
                 };
                 if situacao == OK {
-                    let novo = regs.get(&codigo).is_none_or(|r| r.publico != de4 || r.visto.elapsed() > VALIDADE);
-                    regs.insert(codigo, Registro { dono, chave, publico: de4, locais, visto: Instant::now() });
+                    let novo = regs
+                        .get(&codigo)
+                        .is_none_or(|r| r.publico != de4 || r.visto.elapsed() > VALIDADE);
+                    regs.insert(
+                        codigo,
+                        Registro {
+                            dono,
+                            chave,
+                            publico: de4,
+                            locais,
+                            visto: Instant::now(),
+                        },
+                    );
                     if novo {
-                        println!("{} {} registrado de {de4} ({} PCs ativos)", agora(), formata_codigo(codigo), regs.len());
+                        println!(
+                            "{} {} registrado de {de4} ({} PCs ativos)",
+                            agora(),
+                            formata_codigo(codigo),
+                            regs.len()
+                        );
                     }
                 }
-                let _ = sock.send_to(&Msg::Registrado { situacao, publico: de4 }.bytes(), de);
+                let _ = sock.send_to(
+                    &Msg::Registrado {
+                        situacao,
+                        publico: de4,
+                    }
+                    .bytes(),
+                    de,
+                );
             }
-            Msg::Procura { codigo, pedido, locais } => {
+            Msg::Procura {
+                codigo,
+                pedido,
+                locais,
+            } => {
                 let e = procuras.entry(*de4.ip()).or_insert((Instant::now(), 0));
                 if e.0.elapsed() > Duration::from_secs(60) {
                     *e = (Instant::now(), 0);
                 }
                 e.1 += 1;
                 if e.1 > PROCURAS_POR_MINUTO {
-                    let _ = sock.send_to(&Msg::Encontrado { pedido, situacao: LIMITE, chave: [0; 32], candidatos: vec![] }.bytes(), de);
+                    let _ = sock.send_to(
+                        &Msg::Encontrado {
+                            pedido,
+                            situacao: LIMITE,
+                            chave: [0; 32],
+                            candidatos: vec![],
+                        }
+                        .bytes(),
+                        de,
+                    );
                     continue;
                 }
                 match regs.get(&codigo).filter(|r| r.visto.elapsed() < VALIDADE) {
@@ -86,17 +137,50 @@ fn main() -> std::io::Result<()> {
                         cand_pc.push(r.publico);
                         let mut cand_quem_ve = locais;
                         cand_quem_ve.push(de4);
-                        let _ = sock.send_to(&Msg::Encontrado { pedido, situacao: OK, chave: r.chave, candidatos: cand_pc }.bytes(), de);
-                        let chamada = Msg::Chamada { codigo, pedido, candidatos: cand_quem_ve }.bytes();
+                        let _ = sock.send_to(
+                            &Msg::Encontrado {
+                                pedido,
+                                situacao: OK,
+                                chave: r.chave,
+                                candidatos: cand_pc,
+                            }
+                            .bytes(),
+                            de,
+                        );
+                        let chamada = Msg::Chamada {
+                            codigo,
+                            pedido,
+                            candidatos: cand_quem_ve,
+                        }
+                        .bytes();
                         let destino = SocketAddr::V4(r.publico);
                         for _ in 0..3 {
                             let _ = sock.send_to(&chamada, destino);
                         }
-                        println!("{} {de4} procurou {} → chamando {} (registro de {:.0} s atrás)", agora(), formata_codigo(codigo), r.publico, r.visto.elapsed().as_secs_f32());
+                        println!(
+                            "{} {de4} procurou {} → chamando {} (registro de {:.0} s atrás)",
+                            agora(),
+                            formata_codigo(codigo),
+                            r.publico,
+                            r.visto.elapsed().as_secs_f32()
+                        );
                     }
                     None => {
-                        let _ = sock.send_to(&Msg::Encontrado { pedido, situacao: NAO_ENCONTRADO, chave: [0; 32], candidatos: vec![] }.bytes(), de);
-                        println!("{} {de4} procurou {} → não está ligado", agora(), formata_codigo(codigo));
+                        let _ = sock.send_to(
+                            &Msg::Encontrado {
+                                pedido,
+                                situacao: NAO_ENCONTRADO,
+                                chave: [0; 32],
+                                candidatos: vec![],
+                            }
+                            .bytes(),
+                            de,
+                        );
+                        println!(
+                            "{} {de4} procurou {} → não está ligado",
+                            agora(),
+                            formata_codigo(codigo)
+                        );
                     }
                 }
             }

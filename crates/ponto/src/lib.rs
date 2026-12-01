@@ -41,14 +41,45 @@ const MAX_CANDIDATOS: usize = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Msg {
-    Registra { codigo: u32, dono: [u8; 16], chave: [u8; 32], locais: Vec<SocketAddrV4> },
-    Registrado { situacao: u8, publico: SocketAddrV4 },
-    Procura { codigo: u32, pedido: u32, locais: Vec<SocketAddrV4> },
-    Encontrado { pedido: u32, situacao: u8, chave: [u8; 32], candidatos: Vec<SocketAddrV4> },
-    Chamada { codigo: u32, pedido: u32, candidatos: Vec<SocketAddrV4> },
-    ProcuraLan { codigo: u32, pedido: u32 },
-    EncontradoLan { codigo: u32, pedido: u32, chave: [u8; 32] },
-    ChamadaLan { codigo: u32, pedido: u32 },
+    Registra {
+        codigo: u32,
+        dono: [u8; 16],
+        chave: [u8; 32],
+        locais: Vec<SocketAddrV4>,
+    },
+    Registrado {
+        situacao: u8,
+        publico: SocketAddrV4,
+    },
+    Procura {
+        codigo: u32,
+        pedido: u32,
+        locais: Vec<SocketAddrV4>,
+    },
+    Encontrado {
+        pedido: u32,
+        situacao: u8,
+        chave: [u8; 32],
+        candidatos: Vec<SocketAddrV4>,
+    },
+    Chamada {
+        codigo: u32,
+        pedido: u32,
+        candidatos: Vec<SocketAddrV4>,
+    },
+    ProcuraLan {
+        codigo: u32,
+        pedido: u32,
+    },
+    EncontradoLan {
+        codigo: u32,
+        pedido: u32,
+        chave: [u8; 32],
+    },
+    ChamadaLan {
+        codigo: u32,
+        pedido: u32,
+    },
 }
 
 fn poe_end(v: &mut Vec<u8>, a: &SocketAddrV4) {
@@ -83,7 +114,10 @@ impl Leitor<'_> {
     }
     fn end(&mut self) -> Option<SocketAddrV4> {
         let b = self.bytes(6)?;
-        Some(SocketAddrV4::new(Ipv4Addr::new(b[0], b[1], b[2], b[3]), u16::from_le_bytes([b[4], b[5]])))
+        Some(SocketAddrV4::new(
+            Ipv4Addr::new(b[0], b[1], b[2], b[3]),
+            u16::from_le_bytes([b[4], b[5]]),
+        ))
     }
     fn lista(&mut self) -> Option<Vec<SocketAddrV4>> {
         let n = (self.u8()? as usize).min(MAX_CANDIDATOS);
@@ -95,7 +129,12 @@ impl Msg {
     pub fn bytes(&self) -> Vec<u8> {
         let mut v = vec![MAGIA[0], MAGIA[1], VERSAO, 0];
         match self {
-            Msg::Registra { codigo, dono, chave, locais } => {
+            Msg::Registra {
+                codigo,
+                dono,
+                chave,
+                locais,
+            } => {
                 v[3] = REGISTRA;
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(dono);
@@ -107,40 +146,56 @@ impl Msg {
                 v.push(*situacao);
                 poe_end(&mut v, publico);
             }
-            Msg::Procura { codigo, pedido, locais } => {
+            Msg::Procura {
+                codigo,
+                pedido,
+                locais,
+            } => {
                 v[3] = PROCURA;
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(&pedido.to_le_bytes());
                 poe_lista(&mut v, locais);
             }
-            Msg::Encontrado { pedido, situacao, chave, candidatos } => {
+            Msg::Encontrado {
+                pedido,
+                situacao,
+                chave,
+                candidatos,
+            } => {
                 v[3] = ENCONTRADO;
                 v.extend_from_slice(&pedido.to_le_bytes());
                 v.push(*situacao);
                 v.extend_from_slice(chave);
                 poe_lista(&mut v, candidatos);
             }
-            Msg::Chamada { codigo, pedido, candidatos } => {
+            Msg::Chamada {
+                codigo,
+                pedido,
+                candidatos,
+            } => {
                 v[3] = CHAMADA;
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(&pedido.to_le_bytes());
                 poe_lista(&mut v, candidatos);
             }
-            Msg::ProcuraLan { codigo, pedido } => {
-                v[3] = PROCURA_LAN;
+            Msg::ProcuraLan { codigo, pedido } | Msg::ChamadaLan { codigo, pedido } => {
+                v[3] = if matches!(self, Msg::ProcuraLan { .. }) {
+                    PROCURA_LAN
+                } else {
+                    CHAMADA_LAN
+                };
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(&pedido.to_le_bytes());
             }
-            Msg::EncontradoLan { codigo, pedido, chave } => {
+            Msg::EncontradoLan {
+                codigo,
+                pedido,
+                chave,
+            } => {
                 v[3] = ENCONTRADO_LAN;
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(&pedido.to_le_bytes());
                 v.extend_from_slice(chave);
-            }
-            Msg::ChamadaLan { codigo, pedido } => {
-                v[3] = CHAMADA_LAN;
-                v.extend_from_slice(&codigo.to_le_bytes());
-                v.extend_from_slice(&pedido.to_le_bytes());
             }
         }
         v
@@ -152,18 +207,45 @@ impl Msg {
         }
         let mut l = Leitor(&b[4..]);
         Some(match b[3] {
-            REGISTRA => Msg::Registra { codigo: l.u32()?, dono: l.bytes(16)?.try_into().ok()?, chave: l.bytes(32)?.try_into().ok()?, locais: l.lista()? },
-            REGISTRADO => Msg::Registrado { situacao: l.u8()?, publico: l.end()? },
-            PROCURA => Msg::Procura { codigo: l.u32()?, pedido: l.u32()?, locais: l.lista()? },
-            ENCONTRADO => Msg::Encontrado { pedido: l.u32()?, situacao: l.u8()?, chave: l.bytes(32)?.try_into().ok()?, candidatos: l.lista()? },
-            CHAMADA => Msg::Chamada { codigo: l.u32()?, pedido: l.u32()?, candidatos: l.lista()? },
-            PROCURA_LAN if b.len() == 12 => Msg::ProcuraLan { codigo: l.u32()?, pedido: l.u32()? },
+            REGISTRA => Msg::Registra {
+                codigo: l.u32()?,
+                dono: l.bytes(16)?.try_into().ok()?,
+                chave: l.bytes(32)?.try_into().ok()?,
+                locais: l.lista()?,
+            },
+            REGISTRADO => Msg::Registrado {
+                situacao: l.u8()?,
+                publico: l.end()?,
+            },
+            PROCURA => Msg::Procura {
+                codigo: l.u32()?,
+                pedido: l.u32()?,
+                locais: l.lista()?,
+            },
+            ENCONTRADO => Msg::Encontrado {
+                pedido: l.u32()?,
+                situacao: l.u8()?,
+                chave: l.bytes(32)?.try_into().ok()?,
+                candidatos: l.lista()?,
+            },
+            CHAMADA => Msg::Chamada {
+                codigo: l.u32()?,
+                pedido: l.u32()?,
+                candidatos: l.lista()?,
+            },
+            PROCURA_LAN if b.len() == 12 => Msg::ProcuraLan {
+                codigo: l.u32()?,
+                pedido: l.u32()?,
+            },
+            CHAMADA_LAN if b.len() == 12 => Msg::ChamadaLan {
+                codigo: l.u32()?,
+                pedido: l.u32()?,
+            },
             ENCONTRADO_LAN if b.len() == 44 => Msg::EncontradoLan {
                 codigo: l.u32()?,
                 pedido: l.u32()?,
                 chave: l.bytes(32)?.try_into().ok()?,
             },
-            CHAMADA_LAN if b.len() == 12 => Msg::ChamadaLan { codigo: l.u32()?, pedido: l.u32()? },
             _ => return None,
         })
     }
@@ -173,7 +255,10 @@ impl Msg {
 pub fn v4(a: SocketAddr) -> Option<SocketAddrV4> {
     match a {
         SocketAddr::V4(a) => Some(a),
-        SocketAddr::V6(a) => a.ip().to_ipv4_mapped().map(|ip| SocketAddrV4::new(ip, a.port())),
+        SocketAddr::V6(a) => a
+            .ip()
+            .to_ipv4_mapped()
+            .map(|ip| SocketAddrV4::new(ip, a.port())),
     }
 }
 
@@ -205,14 +290,32 @@ mod testes {
     #[test]
     fn mensagens_ida_e_volta() {
         let ms = vec![
-            Msg::Registra { codigo: 123_456_789, dono: [7; 16], chave: [3; 32], locais: vec![a("100.109.0.168:47800"), a("192.168.0.5:5000")] },
-            Msg::Registrado { situacao: EM_USO, publico: a("177.91.232.94:61000") },
-            Msg::Procura { codigo: 999_999_999, pedido: 42, locais: vec![] },
-            Msg::Encontrado { pedido: 42, situacao: OK, chave: [5; 32], candidatos: vec![a("10.0.0.1:1")] },
-            Msg::Chamada { codigo: 1, pedido: 2, candidatos: vec![a("1.2.3.4:5")] },
-            Msg::ProcuraLan { codigo: 123_456_789, pedido: 42 },
-            Msg::EncontradoLan { codigo: 123_456_789, pedido: 42, chave: [5; 32] },
-            Msg::ChamadaLan { codigo: 123_456_789, pedido: 42 },
+            Msg::Registra {
+                codigo: 123_456_789,
+                dono: [7; 16],
+                chave: [3; 32],
+                locais: vec![a("100.109.0.168:47800"), a("192.168.0.5:5000")],
+            },
+            Msg::Registrado {
+                situacao: EM_USO,
+                publico: a("177.91.232.94:61000"),
+            },
+            Msg::Procura {
+                codigo: 999_999_999,
+                pedido: 42,
+                locais: vec![],
+            },
+            Msg::Encontrado {
+                pedido: 42,
+                situacao: OK,
+                chave: [5; 32],
+                candidatos: vec![a("10.0.0.1:1")],
+            },
+            Msg::Chamada {
+                codigo: 1,
+                pedido: 2,
+                candidatos: vec![a("1.2.3.4:5")],
+            },
         ];
         for m in ms {
             assert_eq!(Msg::le(&m.bytes()), Some(m));

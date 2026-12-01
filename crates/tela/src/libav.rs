@@ -6,12 +6,15 @@
 //!
 //! Só usamos o começo de AVFrame/AVPacket, que não muda há muitas versões (conferido nos cabeçalhos 8.1).
 
-use libloading::Library;
 use crate::rtp::Codec;
+use libloading::Library;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
 use windows::core::Interface;
-use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING};
+use windows::Win32::Graphics::Direct3D11::{
+    ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_CPU_ACCESS_READ,
+    D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_SAMPLE_DESC};
 
 #[repr(C)]
@@ -50,8 +53,28 @@ type Free = unsafe extern "C" fn(*mut *mut c_void);
 type Unref = unsafe extern "C" fn(*mut c_void);
 type OptSet = unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, c_int) -> c_int;
 type GetPixFmt = unsafe extern "C" fn(*const c_char) -> c_int;
-type SwsGetCached = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int, c_int, c_int, c_int, c_int, *mut c_void, *mut c_void, *const f64) -> *mut c_void;
-type SwsScale = unsafe extern "C" fn(*mut c_void, *const *const u8, *const c_int, c_int, c_int, *const *mut u8, *const c_int) -> c_int;
+type SwsGetCached = unsafe extern "C" fn(
+    *mut c_void,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    *mut c_void,
+    *mut c_void,
+    *const f64,
+) -> *mut c_void;
+type SwsScale = unsafe extern "C" fn(
+    *mut c_void,
+    *const *const u8,
+    *const c_int,
+    c_int,
+    c_int,
+    *const *mut u8,
+    *const c_int,
+) -> c_int;
 type SwsFree = unsafe extern "C" fn(*mut c_void);
 type FindEncoderByName = unsafe extern "C" fn(*const c_char) -> *const c_void;
 type SendFrame = unsafe extern "C" fn(*mut c_void, *const c_void) -> c_int;
@@ -66,7 +89,8 @@ type HwFrameCtxInit = unsafe extern "C" fn(*mut c_void) -> c_int;
 type HwFrameGetBuffer = unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> c_int;
 type BufferRef = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 type BufferUnref = unsafe extern "C" fn(*mut *mut c_void);
-type HwDeviceCtxCreate = unsafe extern "C" fn(*mut *mut c_void, c_int, *const c_char, *mut c_void, c_int) -> c_int;
+type HwDeviceCtxCreate =
+    unsafe extern "C" fn(*mut *mut c_void, c_int, *const c_char, *mut c_void, c_int) -> c_int;
 
 pub struct Libav {
     find_decoder_by_name: FindDecoderByName,
@@ -117,6 +141,8 @@ fn pastas_candidatas() -> Vec<PathBuf> {
             v.push(d.join("../../ferramentas/ffmpeg-shared/bin"));
         }
     }
+    // Cargo coloca executáveis de teste em target/{debug,release}/deps.
+    v.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ferramentas/ffmpeg-shared/bin"));
     v
 }
 
@@ -141,7 +167,9 @@ impl Libav {
         unsafe {
             macro_rules! f {
                 ($lib:expr, $nome:literal) => {
-                    *$lib.get(concat!($nome, "\0").as_bytes()).map_err(|e| format!("{}: {e}", $nome))?
+                    *$lib
+                        .get(concat!($nome, "\0").as_bytes())
+                        .map_err(|e| format!("{}: {e}", $nome))?
                 };
             }
             let l = Libav {
@@ -228,7 +256,7 @@ pub enum Saida {
 
 impl<'a> Decodificador<'a> {
     /// Creates a decoder that returns NV12. D3D11VA is attempted first; software decode is the fallback.
-    pub fn novo(lib: &'a Libav, codec: &str) -> Result<Self, String> {
+    pub fn novo(lib: &'a Libav, codec: &str, forcar_cpu: bool) -> Result<Self, String> {
         unsafe {
             let nome = CString::new(codec).unwrap();
             let decoder = (lib.find_decoder_by_name)(nome.as_ptr());
@@ -260,12 +288,18 @@ impl<'a> Decodificador<'a> {
             let mut d3d_device = None;
             let mut d3d_context = None;
             let mut candidato = std::ptr::null_mut();
-            let forcar_cpu = crate::config::video_compativel()
-                || std::env::var("SILLI_DECODER_CPU").is_ok_and(|valor| valor == "1");
+            let forcar_cpu = forcar_cpu
+                || std::env::var_os("SILLI_DECODER_CPU").is_some_and(|valor| valor == "1");
             let criado = if forcar_cpu {
                 -1
             } else {
-                (lib.hw_device_ctx_create)(&mut candidato, 7, std::ptr::null(), std::ptr::null_mut(), 0)
+                (lib.hw_device_ctx_create)(
+                    &mut candidato,
+                    7,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                )
             };
             if criado >= 0 && !candidato.is_null() {
                 let mut raw_device = std::ptr::null_mut();
@@ -285,8 +319,12 @@ impl<'a> Decodificador<'a> {
                         (lib.buffer_unref)(&mut referencia);
                     }
                 } else {
-                    if !raw_device.is_null() { drop(ID3D11Device::from_raw(raw_device.cast())); }
-                    if !raw_context.is_null() { drop(ID3D11DeviceContext::from_raw(raw_context.cast())); }
+                    if !raw_device.is_null() {
+                        drop(ID3D11Device::from_raw(raw_device.cast()));
+                    }
+                    if !raw_context.is_null() {
+                        drop(ID3D11DeviceContext::from_raw(raw_context.cast()));
+                    }
                     let mut referencia = candidato;
                     (lib.buffer_unref)(&mut referencia);
                 }
@@ -321,14 +359,26 @@ impl<'a> Decodificador<'a> {
                 (lib.packet_free)(&mut pkt);
                 (lib.frame_free)(&mut quadro);
                 (lib.free_context)(&mut ctx);
-                if !hw_device_ref.is_null() { (lib.buffer_unref)(&mut hw_device_ref); }
+                if !hw_device_ref.is_null() {
+                    (lib.buffer_unref)(&mut hw_device_ref);
+                }
                 return Err("nao alocou os quadros do decodificador".into());
             }
             Ok(Self {
-                lib, ctx, pkt, quadro, sws: std::ptr::null_mut(),
-                nv12_pix_fmt: nv12, d3d11_pix_fmt,
-                hw_device_ref, d3d_device, d3d_context, staging: None, staging_size: (0, 0),
-                buf: Vec::new(), origem: (0, 0),
+                lib,
+                ctx,
+                pkt,
+                quadro,
+                sws: std::ptr::null_mut(),
+                nv12_pix_fmt: nv12,
+                d3d11_pix_fmt,
+                hw_device_ref,
+                d3d_device,
+                d3d_context,
+                staging: None,
+                staging_size: (0, 0),
+                buf: Vec::new(),
+                origem: (0, 0),
             })
         }
     }
@@ -339,7 +389,9 @@ impl<'a> Decodificador<'a> {
 
     /// Decodifica um quadro Annex B. Se `converter`, escreve NV12 em `destino`.
     fn staging_para(&mut self, width: usize, height: usize) -> Result<(), String> {
-        if self.staging.is_some() && self.staging_size == (width, height) { return Ok(()); }
+        if self.staging.is_some() && self.staging_size == (width, height) {
+            return Ok(());
+        }
         let device = self.d3d_device.as_ref().ok_or("device D3D11 ausente")?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width as u32,
@@ -347,20 +399,32 @@ impl<'a> Decodificador<'a> {
             MipLevels: 1,
             ArraySize: 1,
             Format: DXGI_FORMAT_NV12,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
             Usage: D3D11_USAGE_STAGING,
             BindFlags: 0,
             CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
             MiscFlags: 0,
         };
         let mut staging = None;
-        unsafe { device.CreateTexture2D(&desc, None, Some(&mut staging)).map_err(|e| e.to_string())?; }
+        unsafe {
+            device
+                .CreateTexture2D(&desc, None, Some(&mut staging))
+                .map_err(|e| e.to_string())?;
+        }
         self.staging = Some(staging.ok_or("D3D11 nao criou staging NV12")?);
         self.staging_size = (width, height);
         Ok(())
     }
 
-    fn copia_nv12_d3d11(&mut self, width: usize, height: usize, destino: &mut [u8]) -> Result<(), String> {
+    fn copia_nv12_d3d11(
+        &mut self,
+        width: usize,
+        height: usize,
+        destino: &mut [u8],
+    ) -> Result<(), String> {
         if width % 2 != 0 || height % 2 != 0 || destino.len() != width * height * 3 / 2 {
             return Err("dimensoes ou tamanho NV12 invalidos".into());
         }
@@ -368,15 +432,29 @@ impl<'a> Decodificador<'a> {
         let context = self.d3d_context.as_ref().ok_or("contexto D3D11 ausente")?;
         let staging = self.staging.as_ref().ok_or("staging D3D11 ausente")?;
         let r = unsafe {
-            silli_d3d11_frame_copy_to_staging(context.as_raw() as *mut c_void, self.quadro, staging.as_raw() as *mut c_void, 0, 0, width as c_int, height as c_int)
+            silli_d3d11_frame_copy_to_staging(
+                context.as_raw() as *mut c_void,
+                self.quadro,
+                staging.as_raw() as *mut c_void,
+                0,
+                0,
+                width as c_int,
+                height as c_int,
+            )
         };
-        if r < 0 { return Err("textura D3D11 do decoder nao e NV12 compativel".into()); }
+        if r < 0 {
+            return Err("textura D3D11 do decoder nao e NV12 compativel".into());
+        }
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| e.to_string())?;
+            context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| e.to_string())?;
             let resultado = (|| {
                 let pitch = mapped.RowPitch as usize;
-                if mapped.pData.is_null() || pitch < width { return Err("mapa D3D11 NV12 invalido".to_string()); }
+                if mapped.pData.is_null() || pitch < width {
+                    return Err("mapa D3D11 NV12 invalido".to_string());
+                }
                 let src = mapped.pData as *const u8;
                 let (y_plane, uv_plane) = destino.split_at_mut(width * height);
                 for y in 0..height {
@@ -395,7 +473,12 @@ impl<'a> Decodificador<'a> {
         }
     }
 
-    fn amostra_luma_d3d11(&mut self, x: usize, y: usize, amostras: &mut [u8; 32]) -> Result<(), String> {
+    fn amostra_luma_d3d11(
+        &mut self,
+        x: usize,
+        y: usize,
+        amostras: &mut [u8; 32],
+    ) -> Result<(), String> {
         self.staging_para(128, 64)?;
         let context = self.d3d_context.as_ref().ok_or("contexto D3D11 ausente")?;
         let staging = self.staging.as_ref().ok_or("staging D3D11 ausente")?;
@@ -410,13 +493,19 @@ impl<'a> Decodificador<'a> {
                 64,
             )
         };
-        if r < 0 { return Err("textura D3D11 nao contem a regiao NV12 do codigo".into()); }
+        if r < 0 {
+            return Err("textura D3D11 nao contem a regiao NV12 do codigo".into());
+        }
         unsafe {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-            context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).map_err(|e| e.to_string())?;
+            context
+                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .map_err(|e| e.to_string())?;
             let resultado = (|| {
                 let pitch = mapped.RowPitch as usize;
-                if mapped.pData.is_null() || pitch < 128 { return Err("mapa D3D11 NV12 invalido".to_string()); }
+                if mapped.pData.is_null() || pitch < 128 {
+                    return Err("mapa D3D11 NV12 invalido".to_string());
+                }
                 let src = mapped.pData as *const u8;
                 for (i, amostra) in amostras.iter_mut().enumerate() {
                     let sx = (i % 8) * 16 + 8;
@@ -431,7 +520,13 @@ impl<'a> Decodificador<'a> {
     }
 
     /// Lê só os 32 pixels de luma do marcador, sem converter ou copiar o quadro inteiro.
-    pub fn alimenta_luma(&mut self, dados: &[u8], x: usize, y: usize, amostras: &mut [u8; 32]) -> Saida {
+    pub fn alimenta_luma(
+        &mut self,
+        dados: &[u8],
+        x: usize,
+        y: usize,
+        amostras: &mut [u8; 32],
+    ) -> Saida {
         unsafe {
             self.buf.clear();
             self.buf.extend_from_slice(dados);
@@ -442,32 +537,49 @@ impl<'a> Decodificador<'a> {
             let r = (self.lib.send_packet)(self.ctx, self.pkt);
             (*p).data = std::ptr::null_mut();
             (*p).size = 0;
-            if r < 0 && r != EAGAIN { return Saida::Nada; }
+            if r < 0 && r != EAGAIN {
+                return Saida::Nada;
+            }
             let mut saida = Saida::Nada;
             loop {
-                if (self.lib.receive_frame)(self.ctx, self.quadro) < 0 { break; }
+                if (self.lib.receive_frame)(self.ctx, self.quadro) < 0 {
+                    break;
+                }
                 let f = &*(self.quadro as *const AVFrameInicio);
                 self.origem = (f.width as usize, f.height as usize);
                 let resultado = if f.format == self.d3d11_pix_fmt {
                     self.amostra_luma_d3d11(x, y, amostras)
-                } else if f.width as usize >= x + 128 && f.height as usize >= y + 64 && !f.data[0].is_null() {
+                } else if f.width as usize >= x + 128
+                    && f.height as usize >= y + 64
+                    && !f.data[0].is_null()
+                {
                     for (i, amostra) in amostras.iter_mut().enumerate() {
                         let sx = x + (i % 8) * 16 + 8;
                         let sy = y + (i / 8) * 16 + 8;
-                        *amostra = *f.data[0].offset(sy as isize * f.linesize[0] as isize + sx as isize);
+                        *amostra =
+                            *f.data[0].offset(sy as isize * f.linesize[0] as isize + sx as isize);
                     }
                     Ok(())
                 } else {
                     Err("quadro decodificado nao contem plano Y suficiente".into())
                 };
-                if resultado.is_ok() { saida = Saida::Imagem; }
+                if resultado.is_ok() {
+                    saida = Saida::Imagem;
+                }
                 (self.lib.frame_unref)(self.quadro);
             }
             saida
         }
     }
 
-    pub fn alimenta(&mut self, dados: &[u8], converter: bool, destino: &mut [u8], lw: usize, lh: usize) -> Saida {
+    pub fn alimenta(
+        &mut self,
+        dados: &[u8],
+        converter: bool,
+        destino: &mut [u8],
+        lw: usize,
+        lh: usize,
+    ) -> Saida {
         unsafe {
             self.buf.clear();
             self.buf.extend_from_slice(dados);
@@ -513,9 +625,27 @@ impl<'a> Decodificador<'a> {
                     );
                     if !self.sws.is_null() {
                         let base = destino.as_mut_ptr();
-                        let (dst, passo) = ([base, base.add(lw * lh), std::ptr::null_mut(), std::ptr::null_mut()], [lw as c_int, lw as c_int, 0, 0]);
-                        let rows = (self.lib.sws_scale)(self.sws, f.data.as_ptr() as *const *const u8, f.linesize.as_ptr(), 0, f.height, dst.as_ptr(), passo.as_ptr());
-                        if rows == lh as c_int { saida = Saida::Imagem; }
+                        let (dst, passo) = (
+                            [
+                                base,
+                                base.add(lw * lh),
+                                std::ptr::null_mut(),
+                                std::ptr::null_mut(),
+                            ],
+                            [lw as c_int, lw as c_int, 0, 0],
+                        );
+                        let rows = (self.lib.sws_scale)(
+                            self.sws,
+                            f.data.as_ptr() as *const *const u8,
+                            f.linesize.as_ptr(),
+                            0,
+                            f.height,
+                            dst.as_ptr(),
+                            passo.as_ptr(),
+                        );
+                        if rows == lh as c_int {
+                            saida = Saida::Imagem;
+                        }
                     }
                 } else if !matches!(saida, Saida::Imagem) {
                     saida = Saida::SoDecodificou;
@@ -536,25 +666,69 @@ impl Drop for Decodificador<'_> {
             (self.lib.frame_free)(&mut self.quadro);
             (self.lib.packet_free)(&mut self.pkt);
             (self.lib.free_context)(&mut self.ctx);
-            if !self.hw_device_ref.is_null() { (self.lib.buffer_unref)(&mut self.hw_device_ref); }
+            if !self.hw_device_ref.is_null() {
+                (self.lib.buffer_unref)(&mut self.hw_device_ref);
+            }
         }
     }
 }
 
 extern "C" {
-    fn silli_avctx_config(ctx: *mut c_void, width: c_int, height: c_int, pix_fmt: c_int, slices: c_int, bitrate: i64, max_rate: i64, buffer_size: c_int, framerate: c_int);
-    fn silli_frame_config(frame: *mut c_void, width: c_int, height: c_int, pix_fmt: c_int, pts: i64, picture_type: c_int);
+    fn silli_avctx_config(
+        ctx: *mut c_void,
+        width: c_int,
+        height: c_int,
+        pix_fmt: c_int,
+        slices: c_int,
+        bitrate: i64,
+        max_rate: i64,
+        buffer_size: c_int,
+        framerate: c_int,
+    );
+    fn silli_frame_config(
+        frame: *mut c_void,
+        width: c_int,
+        height: c_int,
+        pix_fmt: c_int,
+        pts: i64,
+        picture_type: c_int,
+    );
     fn silli_frame_planes(frame: *const c_void, data: *mut *mut u8, linesize: *mut c_int);
     fn silli_packet_data(packet: *const c_void, data: *mut *const u8, size: *mut c_int);
     fn silli_packet_is_key(packet: *const c_void) -> c_int;
     fn silli_d3d11_device_config(reference: *mut c_void, device: *mut c_void, context: *mut c_void);
-    fn silli_d3d11_frames_config(reference: *mut c_void, format: c_int, sw_format: c_int, width: c_int, height: c_int, pool_size: c_int);
-    fn silli_d3d11_copy_frame(context: *mut c_void, frame: *mut c_void, source: *mut c_void, width: c_int, height: c_int) -> c_int;
+    fn silli_d3d11_frames_config(
+        reference: *mut c_void,
+        format: c_int,
+        sw_format: c_int,
+        width: c_int,
+        height: c_int,
+        pool_size: c_int,
+    );
+    fn silli_d3d11_copy_frame(
+        context: *mut c_void,
+        frame: *mut c_void,
+        source: *mut c_void,
+        width: c_int,
+        height: c_int,
+    ) -> c_int;
     fn silli_avctx_hw_device_ctx(ctx: *mut c_void, device: *mut c_void);
     fn silli_avctx_hw_frames_ctx(ctx: *mut c_void, frames: *mut c_void);
     fn silli_avctx_use_d3d11_decoder(ctx: *mut c_void, device: *mut c_void);
-    fn silli_d3d11_device_handles(reference: *mut c_void, device: *mut *mut c_void, context: *mut *mut c_void);
-    fn silli_d3d11_frame_copy_to_staging(context: *mut c_void, frame: *const c_void, staging: *mut c_void, source_x: c_int, source_y: c_int, width: c_int, height: c_int) -> c_int;
+    fn silli_d3d11_device_handles(
+        reference: *mut c_void,
+        device: *mut *mut c_void,
+        context: *mut *mut c_void,
+    );
+    fn silli_d3d11_frame_copy_to_staging(
+        context: *mut c_void,
+        frame: *const c_void,
+        staging: *mut c_void,
+        source_x: c_int,
+        source_y: c_int,
+        width: c_int,
+        height: c_int,
+    ) -> c_int;
 }
 
 /// Encoder H.264 carregado da mesma libavcodec das DLLs do decodificador.
@@ -580,7 +754,17 @@ pub struct Codificador<'a> {
 unsafe impl Send for Codificador<'_> {}
 
 impl<'a> Codificador<'a> {
-    pub fn novo(lib: &'a Libav, codec: Codec, encoder: &'static str, width: usize, height: usize, fps: u32, mbps: f64, slices: u32, d3d11: Option<(&ID3D11Device, &ID3D11DeviceContext)>) -> Result<Self, String> {
+    pub fn novo(
+        lib: &'a Libav,
+        codec: Codec,
+        encoder: &'static str,
+        width: usize,
+        height: usize,
+        fps: u32,
+        mbps: f64,
+        slices: u32,
+        d3d11: Option<(&ID3D11Device, &ID3D11DeviceContext)>,
+    ) -> Result<Self, String> {
         unsafe {
             let gpu_d3d11 = matches!(encoder, "amf" | "nvenc") && d3d11.is_some();
             let (nome, formato, bgra) = match (codec, encoder) {
@@ -613,46 +797,84 @@ impl<'a> Codificador<'a> {
                 (lib.free_context)(&mut ctx);
                 return Err(format!("pixel format {formato} não está disponível"));
             }
-            silli_avctx_config(ctx, width as c_int, height as c_int, pix_fmt, slices as c_int, (mbps * 1_000_000.0) as i64, (mbps * 2_000_000.0) as i64, (mbps * 250_000.0).max(500_000.0) as c_int, fps as c_int);
+            silli_avctx_config(
+                ctx,
+                width as c_int,
+                height as c_int,
+                pix_fmt,
+                slices as c_int,
+                (mbps * 1_000_000.0) as i64,
+                (mbps * 2_000_000.0) as i64,
+                (mbps * 250_000.0).max(500_000.0) as c_int,
+                fps as c_int,
+            );
             let (hw_device_ref, hw_frames_ref, d3d_context) = if gpu_d3d11 {
                 let (device, context) = d3d11.unwrap();
                 let device_ref = (lib.hw_device_ctx_alloc)(7); // AV_HWDEVICE_TYPE_D3D11VA
                 if device_ref.is_null() {
-                    let mut ctx = ctx; (lib.free_context)(&mut ctx);
+                    let mut ctx = ctx;
+                    (lib.free_context)(&mut ctx);
                     return Err("nÃ£o alocou AVHWDeviceContext D3D11VA".into());
                 }
                 let device_owned = device.clone();
                 let context_owned = context.clone();
-                silli_d3d11_device_config(device_ref, device_owned.as_raw() as *mut c_void, context_owned.as_raw() as *mut c_void);
+                silli_d3d11_device_config(
+                    device_ref,
+                    device_owned.as_raw() as *mut c_void,
+                    context_owned.as_raw() as *mut c_void,
+                );
                 std::mem::forget(device_owned);
                 std::mem::forget(context_owned);
                 if (lib.hw_device_ctx_init)(device_ref) < 0 {
-                    let mut r = device_ref; (lib.buffer_unref)(&mut r);
-                    let mut ctx = ctx; (lib.free_context)(&mut ctx);
+                    let mut r = device_ref;
+                    (lib.buffer_unref)(&mut r);
+                    let mut ctx = ctx;
+                    (lib.free_context)(&mut ctx);
                     return Err("nÃ£o inicializou AVHWDeviceContext D3D11VA".into());
                 }
                 let frames_ref = (lib.hw_frame_ctx_alloc)(device_ref);
                 if frames_ref.is_null() {
-                    let mut r = device_ref; (lib.buffer_unref)(&mut r);
-                    let mut ctx = ctx; (lib.free_context)(&mut ctx);
+                    let mut r = device_ref;
+                    (lib.buffer_unref)(&mut r);
+                    let mut ctx = ctx;
+                    (lib.free_context)(&mut ctx);
                     return Err("nÃ£o alocou AVHWFramesContext D3D11".into());
                 }
                 let sw = (lib.get_pix_fmt)(CString::new("bgra").unwrap().as_ptr());
-                silli_d3d11_frames_config(frames_ref, pix_fmt, sw, width as c_int, height as c_int, 32);
+                silli_d3d11_frames_config(
+                    frames_ref,
+                    pix_fmt,
+                    sw,
+                    width as c_int,
+                    height as c_int,
+                    32,
+                );
                 if (lib.hw_frame_ctx_init)(frames_ref) < 0 {
-                    let mut f = frames_ref; (lib.buffer_unref)(&mut f);
-                    let mut d = device_ref; (lib.buffer_unref)(&mut d);
-                    let mut ctx = ctx; (lib.free_context)(&mut ctx);
+                    let mut f = frames_ref;
+                    (lib.buffer_unref)(&mut f);
+                    let mut d = device_ref;
+                    (lib.buffer_unref)(&mut d);
+                    let mut ctx = ctx;
+                    (lib.free_context)(&mut ctx);
                     return Err("nÃ£o inicializou pool de texturas D3D11".into());
                 }
                 let device_for_ctx = (lib.buffer_ref)(device_ref);
                 let frames_for_ctx = (lib.buffer_ref)(frames_ref);
                 if device_for_ctx.is_null() || frames_for_ctx.is_null() {
-                    if !device_for_ctx.is_null() { let mut r = device_for_ctx; (lib.buffer_unref)(&mut r); }
-                    if !frames_for_ctx.is_null() { let mut r = frames_for_ctx; (lib.buffer_unref)(&mut r); }
-                    let mut f = frames_ref; (lib.buffer_unref)(&mut f);
-                    let mut d = device_ref; (lib.buffer_unref)(&mut d);
-                    let mut ctx = ctx; (lib.free_context)(&mut ctx);
+                    if !device_for_ctx.is_null() {
+                        let mut r = device_for_ctx;
+                        (lib.buffer_unref)(&mut r);
+                    }
+                    if !frames_for_ctx.is_null() {
+                        let mut r = frames_for_ctx;
+                        (lib.buffer_unref)(&mut r);
+                    }
+                    let mut f = frames_ref;
+                    (lib.buffer_unref)(&mut f);
+                    let mut d = device_ref;
+                    (lib.buffer_unref)(&mut d);
+                    let mut ctx = ctx;
+                    (lib.free_context)(&mut ctx);
                     return Err("nÃ£o referenciou contexts D3D11".into());
                 }
                 silli_avctx_hw_device_ctx(ctx, device_for_ctx);
@@ -662,8 +884,14 @@ impl<'a> Codificador<'a> {
                 (std::ptr::null_mut(), std::ptr::null_mut(), None)
             };
             let libera_hw = || {
-                if !hw_frames_ref.is_null() { let mut r = hw_frames_ref; (lib.buffer_unref)(&mut r); }
-                if !hw_device_ref.is_null() { let mut r = hw_device_ref; (lib.buffer_unref)(&mut r); }
+                if !hw_frames_ref.is_null() {
+                    let mut r = hw_frames_ref;
+                    (lib.buffer_unref)(&mut r);
+                }
+                if !hw_device_ref.is_null() {
+                    let mut r = hw_device_ref;
+                    (lib.buffer_unref)(&mut r);
+                }
             };
             let set = |chave: &str, valor: &str| {
                 let (k, v) = (CString::new(chave).unwrap(), CString::new(valor).unwrap());
@@ -671,16 +899,50 @@ impl<'a> Codificador<'a> {
             };
             match encoder {
                 "amf" => {
-                    for (k, v) in [("usage", "ultralowlatency"), ("quality", "balanced"), ("async_depth", "1"), ("latency", "1"), ("rc", "vbr_latency"), ("qp_i", "20"), ("qp_p", "24"), ("forced_idr", "1")] { let _ = set(k, v); }
+                    for (k, v) in [
+                        ("usage", "ultralowlatency"),
+                        ("quality", "balanced"),
+                        ("async_depth", "1"),
+                        ("latency", "1"),
+                        ("rc", "vbr_latency"),
+                        ("qp_i", "20"),
+                        ("qp_p", "24"),
+                        ("forced_idr", "1"),
+                    ] {
+                        let _ = set(k, v);
+                    }
                 }
                 "nvenc" => {
-                    for (k, v) in [("preset", "p2"), ("tune", "ull"), ("rc", "vbr"), ("delay", "0"), ("zerolatency", "1"), ("async_depth", "1"), ("forced-idr", "1"), ("max_qp", "24")] { let _ = set(k, v); }
+                    for (k, v) in [
+                        ("preset", "p2"),
+                        ("tune", "ull"),
+                        ("rc", "vbr"),
+                        ("delay", "0"),
+                        ("zerolatency", "1"),
+                        ("async_depth", "1"),
+                        ("forced-idr", "1"),
+                        ("max_qp", "24"),
+                    ] {
+                        let _ = set(k, v);
+                    }
                 }
                 "qsv" => {
-                    for (k, v) in [("preset", "veryfast"), ("async_depth", "1"), ("forced_idr", "1")] { let _ = set(k, v); }
+                    for (k, v) in [
+                        ("preset", "veryfast"),
+                        ("async_depth", "1"),
+                        ("forced_idr", "1"),
+                    ] {
+                        let _ = set(k, v);
+                    }
                 }
                 "mf" => {
-                    for (k, v) in [("rate_control", "ld_vbr"), ("scenario", "display_remoting"), ("forced_idr", "1")] { let _ = set(k, v); }
+                    for (k, v) in [
+                        ("rate_control", "ld_vbr"),
+                        ("scenario", "display_remoting"),
+                        ("forced_idr", "1"),
+                    ] {
+                        let _ = set(k, v);
+                    }
                 }
                 _ => {
                     let _ = set("preset", "ultrafast");
@@ -701,7 +963,11 @@ impl<'a> Codificador<'a> {
                 return Err(format!("não abriu o encoder {nome}"));
             }
             let frame = (lib.frame_alloc)();
-            let last_gpu_frame = if gpu_d3d11 { (lib.frame_alloc)() } else { std::ptr::null_mut() };
+            let last_gpu_frame = if gpu_d3d11 {
+                (lib.frame_alloc)()
+            } else {
+                std::ptr::null_mut()
+            };
             let packet = (lib.packet_alloc)();
             if frame.is_null() || packet.is_null() || (gpu_d3d11 && last_gpu_frame.is_null()) {
                 let mut frame = frame;
@@ -716,7 +982,11 @@ impl<'a> Codificador<'a> {
                 return Err(format!("não alocou os buffers de {nome}"));
             }
             silli_frame_config(frame, width as c_int, height as c_int, pix_fmt, 0, 0);
-            let r = if gpu_d3d11 { 0 } else { (lib.frame_get_buffer)(frame, 32) };
+            let r = if gpu_d3d11 {
+                0
+            } else {
+                (lib.frame_get_buffer)(frame, 32)
+            };
             if r < 0 {
                 let mut frame = frame;
                 let mut packet = packet;
@@ -727,19 +997,51 @@ impl<'a> Codificador<'a> {
                 libera_hw();
                 return Err(format!("não alocou quadro de entrada para {nome} ({r})"));
             }
-            Ok(Self { lib, ctx, frame, last_gpu_frame, packet, sws: std::ptr::null_mut(), width, height, pixel_fmt: pix_fmt, bgra, hw_device_ref, hw_frames_ref, d3d_context, gpu_d3d11, nome: encoder })
+            Ok(Self {
+                lib,
+                ctx,
+                frame,
+                last_gpu_frame,
+                packet,
+                sws: std::ptr::null_mut(),
+                width,
+                height,
+                pixel_fmt: pix_fmt,
+                bgra,
+                hw_device_ref,
+                hw_frames_ref,
+                d3d_context,
+                gpu_d3d11,
+                nome: encoder,
+            })
         }
     }
 
-    pub fn codifica(&mut self, bgra: &[u8], pts: i64, quadro_chave: bool) -> Result<(Vec<u8>, bool), String> {
-        if self.gpu_d3d11 { return Err("encoder D3D11 exige uma textura da captura".into()); }
+    pub fn codifica(
+        &mut self,
+        bgra: &[u8],
+        pts: i64,
+        quadro_chave: bool,
+    ) -> Result<(Vec<u8>, bool), String> {
+        if self.gpu_d3d11 {
+            return Err("encoder D3D11 exige uma textura da captura".into());
+        }
         if bgra.len() < self.width * self.height * 4 {
             return Err("quadro BGRA menor que a resolução configurada".into());
         }
         unsafe {
             let r = (self.lib.frame_make_writable)(self.frame);
-            if r < 0 { return Err(format!("AVFrame não ficou gravável ({r})")); }
-            silli_frame_config(self.frame, self.width as c_int, self.height as c_int, self.pixel_fmt, pts, if quadro_chave { 1 } else { 0 });
+            if r < 0 {
+                return Err(format!("AVFrame não ficou gravável ({r})"));
+            }
+            silli_frame_config(
+                self.frame,
+                self.width as c_int,
+                self.height as c_int,
+                self.pixel_fmt,
+                pts,
+                if quadro_chave { 1 } else { 0 },
+            );
             let mut data = [std::ptr::null_mut(); 8];
             let mut linhas = [0; 8];
             silli_frame_planes(self.frame, data.as_mut_ptr(), linhas.as_mut_ptr());
@@ -748,24 +1050,66 @@ impl<'a> Codificador<'a> {
             }
             if self.bgra {
                 for y in 0..self.height {
-                    std::ptr::copy_nonoverlapping(bgra.as_ptr().add(y * self.width * 4), data[0].add(y * linhas[0] as usize), self.width * 4);
+                    std::ptr::copy_nonoverlapping(
+                        bgra.as_ptr().add(y * self.width * 4),
+                        data[0].add(y * linhas[0] as usize),
+                        self.width * 4,
+                    );
                 }
             } else {
-                self.sws = (self.lib.sws_get_cached)(self.sws, self.width as c_int, self.height as c_int, (self.lib.get_pix_fmt)(CString::new("bgra").unwrap().as_ptr()), self.width as c_int, self.height as c_int, self.pixel_fmt, 1, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
-                if self.sws.is_null() { return Err("não criou swscale BGRA→NV12".into()); }
-                let origem = [bgra.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null()];
+                self.sws = (self.lib.sws_get_cached)(
+                    self.sws,
+                    self.width as c_int,
+                    self.height as c_int,
+                    (self.lib.get_pix_fmt)(CString::new("bgra").unwrap().as_ptr()),
+                    self.width as c_int,
+                    self.height as c_int,
+                    self.pixel_fmt,
+                    1,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                if self.sws.is_null() {
+                    return Err("não criou swscale BGRA→NV12".into());
+                }
+                let origem = [
+                    bgra.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                ];
                 let passos = [(self.width * 4) as c_int, 0, 0, 0];
-                let linhas_convertidas = (self.lib.sws_scale)(self.sws, origem.as_ptr(), passos.as_ptr(), 0, self.height as c_int, data.as_ptr(), linhas.as_ptr());
-                if linhas_convertidas != self.height as c_int { return Err(format!("swscale converteu {linhas_convertidas}/{} linhas", self.height)); }
+                let linhas_convertidas = (self.lib.sws_scale)(
+                    self.sws,
+                    origem.as_ptr(),
+                    passos.as_ptr(),
+                    0,
+                    self.height as c_int,
+                    data.as_ptr(),
+                    linhas.as_ptr(),
+                );
+                if linhas_convertidas != self.height as c_int {
+                    return Err(format!(
+                        "swscale converteu {linhas_convertidas}/{} linhas",
+                        self.height
+                    ));
+                }
             }
             let r = (self.lib.send_frame)(self.ctx, self.frame);
-            if r < 0 { return Err(format!("avcodec_send_frame falhou ({r})")); }
+            if r < 0 {
+                return Err(format!("avcodec_send_frame falhou ({r})"));
+            }
             let mut saida = Vec::new();
             let mut chave = false;
             loop {
                 let r = (self.lib.receive_packet)(self.ctx, self.packet);
-                if r == EAGAIN { break; }
-                if r < 0 { return Err(format!("avcodec_receive_packet falhou ({r})")); }
+                if r == EAGAIN {
+                    break;
+                }
+                if r < 0 {
+                    return Err(format!("avcodec_receive_packet falhou ({r})"));
+                }
                 let mut ptr = std::ptr::null();
                 let mut tamanho = 0;
                 silli_packet_data(self.packet, &mut ptr, &mut tamanho);
@@ -779,30 +1123,63 @@ impl<'a> Codificador<'a> {
         }
     }
 
-    pub fn codifica_gpu(&mut self, source: &ID3D11Texture2D, pts: i64, quadro_chave: bool) -> Result<(Vec<u8>, bool), String> {
-        if !self.gpu_d3d11 { return Err("encoder não foi configurado para D3D11".into()); }
+    pub fn codifica_gpu(
+        &mut self,
+        source: &ID3D11Texture2D,
+        pts: i64,
+        quadro_chave: bool,
+    ) -> Result<(Vec<u8>, bool), String> {
+        if !self.gpu_d3d11 {
+            return Err("encoder não foi configurado para D3D11".into());
+        }
         unsafe {
             (self.lib.frame_unref)(self.frame);
             let r = (self.lib.hw_frame_get_buffer)(self.hw_frames_ref, self.frame, 0);
-            if r < 0 { return Err(format!("av_hwframe_get_buffer falhou ({r})")); }
-            silli_frame_config(self.frame, self.width as c_int, self.height as c_int, self.pixel_fmt, pts, if quadro_chave { 1 } else { 0 });
+            if r < 0 {
+                return Err(format!("av_hwframe_get_buffer falhou ({r})"));
+            }
+            silli_frame_config(
+                self.frame,
+                self.width as c_int,
+                self.height as c_int,
+                self.pixel_fmt,
+                pts,
+                if quadro_chave { 1 } else { 0 },
+            );
             let context = self.d3d_context.as_ref().expect("contexto D3D11 ausente");
-            let r = silli_d3d11_copy_frame(context.as_raw() as *mut c_void, self.frame, source.as_raw() as *mut c_void, self.width as c_int, self.height as c_int);
+            let r = silli_d3d11_copy_frame(
+                context.as_raw() as *mut c_void,
+                self.frame,
+                source.as_raw() as *mut c_void,
+                self.width as c_int,
+                self.height as c_int,
+            );
             if r < 0 {
                 (self.lib.frame_unref)(self.frame);
                 return Err("texturas D3D11 da captura e do encoder não coincidem".into());
             }
             (self.lib.frame_unref)(self.last_gpu_frame);
             let r = (self.lib.frame_ref)(self.last_gpu_frame, self.frame);
-            if r < 0 { (self.lib.frame_unref)(self.frame); return Err(format!("av_frame_ref D3D11 falhou ({r})")); }
+            if r < 0 {
+                (self.lib.frame_unref)(self.frame);
+                return Err(format!("av_frame_ref D3D11 falhou ({r})"));
+            }
             let r = (self.lib.send_frame)(self.ctx, self.frame);
-            if r < 0 { (self.lib.frame_unref)(self.frame); return Err(format!("avcodec_send_frame D3D11 falhou ({r})")); }
+            if r < 0 {
+                (self.lib.frame_unref)(self.frame);
+                return Err(format!("avcodec_send_frame D3D11 falhou ({r})"));
+            }
             let mut saida = Vec::new();
             let mut chave = false;
             loop {
                 let r = (self.lib.receive_packet)(self.ctx, self.packet);
-                if r == EAGAIN { break; }
-                if r < 0 { (self.lib.frame_unref)(self.frame); return Err(format!("avcodec_receive_packet D3D11 falhou ({r})")); }
+                if r == EAGAIN {
+                    break;
+                }
+                if r < 0 {
+                    (self.lib.frame_unref)(self.frame);
+                    return Err(format!("avcodec_receive_packet D3D11 falhou ({r})"));
+                }
                 let mut ptr = std::ptr::null();
                 let mut tamanho = 0;
                 silli_packet_data(self.packet, &mut ptr, &mut tamanho);
@@ -818,20 +1195,43 @@ impl<'a> Codificador<'a> {
     }
 
     pub fn codifica_gpu_repetido(&mut self, pts: i64) -> Result<(Vec<u8>, bool), String> {
-        if !self.gpu_d3d11 || self.last_gpu_frame.is_null() { return Err("sem quadro D3D11 anterior para repetir".into()); }
+        if !self.gpu_d3d11 || self.last_gpu_frame.is_null() {
+            return Err("sem quadro D3D11 anterior para repetir".into());
+        }
         unsafe {
             (self.lib.frame_unref)(self.frame);
             let r = (self.lib.frame_ref)(self.frame, self.last_gpu_frame);
-            if r < 0 { return Err(format!("av_frame_ref do quadro D3D11 anterior falhou ({r})")); }
-            silli_frame_config(self.frame, self.width as c_int, self.height as c_int, self.pixel_fmt, pts, 0);
+            if r < 0 {
+                return Err(format!(
+                    "av_frame_ref do quadro D3D11 anterior falhou ({r})"
+                ));
+            }
+            silli_frame_config(
+                self.frame,
+                self.width as c_int,
+                self.height as c_int,
+                self.pixel_fmt,
+                pts,
+                0,
+            );
             let r = (self.lib.send_frame)(self.ctx, self.frame);
-            if r < 0 { (self.lib.frame_unref)(self.frame); return Err(format!("avcodec_send_frame D3D11 repetido falhou ({r})")); }
+            if r < 0 {
+                (self.lib.frame_unref)(self.frame);
+                return Err(format!("avcodec_send_frame D3D11 repetido falhou ({r})"));
+            }
             let mut saida = Vec::new();
             let mut chave = false;
             loop {
                 let r = (self.lib.receive_packet)(self.ctx, self.packet);
-                if r == EAGAIN { break; }
-                if r < 0 { (self.lib.frame_unref)(self.frame); return Err(format!("avcodec_receive_packet D3D11 repetido falhou ({r})")); }
+                if r == EAGAIN {
+                    break;
+                }
+                if r < 0 {
+                    (self.lib.frame_unref)(self.frame);
+                    return Err(format!(
+                        "avcodec_receive_packet D3D11 repetido falhou ({r})"
+                    ));
+                }
                 let mut ptr = std::ptr::null();
                 let mut tamanho = 0;
                 silli_packet_data(self.packet, &mut ptr, &mut tamanho);
@@ -850,13 +1250,19 @@ impl<'a> Codificador<'a> {
 impl Drop for Codificador<'_> {
     fn drop(&mut self) {
         unsafe {
-            if !self.sws.is_null() { (self.lib.sws_free)(self.sws); }
+            if !self.sws.is_null() {
+                (self.lib.sws_free)(self.sws);
+            }
             (self.lib.frame_free)(&mut self.frame);
             (self.lib.frame_free)(&mut self.last_gpu_frame);
             (self.lib.packet_free)(&mut self.packet);
             (self.lib.free_context)(&mut self.ctx);
-            if !self.hw_frames_ref.is_null() { (self.lib.buffer_unref)(&mut self.hw_frames_ref); }
-            if !self.hw_device_ref.is_null() { (self.lib.buffer_unref)(&mut self.hw_device_ref); }
+            if !self.hw_frames_ref.is_null() {
+                (self.lib.buffer_unref)(&mut self.hw_frames_ref);
+            }
+            if !self.hw_device_ref.is_null() {
+                (self.lib.buffer_unref)(&mut self.hw_device_ref);
+            }
         }
     }
 }

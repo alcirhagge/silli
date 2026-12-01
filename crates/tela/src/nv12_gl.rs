@@ -1,6 +1,6 @@
 use eframe::egui;
-use eframe::egui_glow::{glow, CallbackFn};
 use eframe::egui_glow::glow::HasContext;
+use eframe::egui_glow::{glow, CallbackFn};
 use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
@@ -39,7 +39,9 @@ impl Renderer {
         let callback = CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             let mut state = state.lock().unwrap();
-            if state.erro.is_some() { return; }
+            if state.erro.is_some() {
+                return;
+            }
             if state.program.is_none() {
                 if let Err(e) = inicializa(gl, &mut state) {
                     eprintln!("shader NV12/OpenGL indisponivel: {e}");
@@ -49,9 +51,12 @@ impl Renderer {
             }
             let frame = frame.lock().unwrap();
             let esperado = frame.width.saturating_mul(frame.height).saturating_mul(3) / 2;
-            if frame.width == 0 || frame.height == 0 || frame.bytes.len() != esperado { return; }
+            if frame.width == 0 || frame.height == 0 || frame.bytes.len() != esperado {
+                return;
+            }
             unsafe {
-                if state.generation != frame.generation || state.size != (frame.width, frame.height) {
+                if state.generation != frame.generation || state.size != (frame.width, frame.height)
+                {
                     atualiza_texturas(gl, &mut state, &frame);
                 }
                 let program = state.program.unwrap();
@@ -60,8 +65,12 @@ impl Renderer {
                 gl.bind_texture(glow::TEXTURE_2D, state.y_texture);
                 gl.active_texture(glow::TEXTURE1);
                 gl.bind_texture(glow::TEXTURE_2D, state.uv_texture);
-                if let Some(s) = &state.y_sampler { gl.uniform_1_i32(Some(s), 0); }
-                if let Some(s) = &state.uv_sampler { gl.uniform_1_i32(Some(s), 1); }
+                if let Some(s) = &state.y_sampler {
+                    gl.uniform_1_i32(Some(s), 0);
+                }
+                if let Some(s) = &state.uv_sampler {
+                    gl.uniform_1_i32(Some(s), 1);
+                }
                 gl.bind_vertex_array(state.vao);
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
                 gl.bind_vertex_array(None);
@@ -79,7 +88,11 @@ impl Renderer {
 
 fn inicializa(gl: &glow::Context, state: &mut GlState) -> Result<(), String> {
     let es = unsafe { gl.get_parameter_string(glow::VERSION) }.contains("OpenGL ES");
-    let (versao, precisao) = if es { ("#version 300 es\n", "precision highp float;\n") } else { ("#version 330 core\n", "") };
+    let (versao, precisao) = if es {
+        ("#version 300 es\n", "precision highp float;\n")
+    } else {
+        ("#version 330 core\n", "")
+    };
     let vert = format!(
         "{versao}{precisao}out vec2 uv;\nvoid main() {{\n  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n  uv = vec2(p.x, 1.0 - p.y);\n  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n}}\n"
     );
@@ -107,10 +120,26 @@ fn inicializa(gl: &glow::Context, state: &mut GlState) -> Result<(), String> {
         let uv_texture = gl.create_texture()?;
         for texture in [y_texture, uv_texture] {
             gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::LINEAR_MIPMAP_LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::LINEAR as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_S,
+                glow::CLAMP_TO_EDGE as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_WRAP_T,
+                glow::CLAMP_TO_EDGE as i32,
+            );
         }
         gl.bind_texture(glow::TEXTURE_2D, None);
         state.program = Some(program);
@@ -145,16 +174,56 @@ unsafe fn atualiza_texturas(gl: &glow::Context, state: &mut GlState, frame: &Fra
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
         gl.bind_texture(glow::TEXTURE_2D, state.y_texture);
         if realloca {
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::R8 as i32, frame.width as i32, frame.height as i32, 0, glow::RED, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(y)));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::R8 as i32,
+                frame.width as i32,
+                frame.height as i32,
+                0,
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(y)),
+            );
         } else {
-            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, frame.width as i32, frame.height as i32, glow::RED, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(y)));
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                frame.width as i32,
+                frame.height as i32,
+                glow::RED,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(y)),
+            );
         }
         gl.generate_mipmap(glow::TEXTURE_2D);
         gl.bind_texture(glow::TEXTURE_2D, state.uv_texture);
         if realloca {
-            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RG8 as i32, (frame.width / 2) as i32, (frame.height / 2) as i32, 0, glow::RG, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(uv)));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RG8 as i32,
+                (frame.width / 2) as i32,
+                (frame.height / 2) as i32,
+                0,
+                glow::RG,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(uv)),
+            );
         } else {
-            gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, (frame.width / 2) as i32, (frame.height / 2) as i32, glow::RG, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(uv)));
+            gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                (frame.width / 2) as i32,
+                (frame.height / 2) as i32,
+                glow::RG,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(uv)),
+            );
         }
         gl.generate_mipmap(glow::TEXTURE_2D);
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);

@@ -59,9 +59,12 @@ fn opcao<'a>(args: &'a [String], nome: &str) -> Option<&'a str> {
 fn opcao_num<T: std::str::FromStr>(args: &[String], nome: &str, padrao: T) -> io::Result<T> {
     match opcao(args, nome) {
         None => Ok(padrao),
-        Some(v) => v
-            .parse()
-            .map_err(|_| io::Error::new(ErrorKind::InvalidInput, format!("valor inválido em {nome}: {v}"))),
+        Some(v) => v.parse().map_err(|_| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("valor inválido em {nome}: {v}"),
+            )
+        }),
     }
 }
 
@@ -79,7 +82,10 @@ fn abre_socket(local: SocketAddr) -> io::Result<UdpSocket> {
 fn erro_ignoravel(e: &io::Error) -> bool {
     matches!(
         e.kind(),
-        ErrorKind::ConnectionReset | ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+        ErrorKind::ConnectionReset
+            | ErrorKind::WouldBlock
+            | ErrorKind::TimedOut
+            | ErrorKind::Interrupted
     )
 }
 
@@ -104,7 +110,15 @@ fn envia_rajada(
         }
         let devidos = (decorrido.as_secs_f64() * pps) as u32 + 1;
         while seq < devidos {
-            escreve(&mut buf, Cab { tipo, sessao, seq, ts: agora_us() });
+            escreve(
+                &mut buf,
+                Cab {
+                    tipo,
+                    sessao,
+                    seq,
+                    ts: agora_us(),
+                },
+            );
             let _ = sock.send_to(&buf, para);
             seq += 1;
         }
@@ -152,7 +166,13 @@ fn escuta(args: &[String]) -> io::Result<()> {
         match c.tipo {
             OLA => {
                 println!("[{de}] conectou");
-                let resp = pacote(Cab { tipo: OLA_RESP, ..c }, de.to_string().as_bytes());
+                let resp = pacote(
+                    Cab {
+                        tipo: OLA_RESP,
+                        ..c
+                    },
+                    de.to_string().as_bytes(),
+                );
                 let _ = sock.send_to(&resp, de);
             }
             PING => {
@@ -164,10 +184,22 @@ fn escuta(args: &[String]) -> io::Result<()> {
                     println!("[{de}] {p} pings respondidos");
                 }
             }
-            DADO => subidas.entry((de, c.sessao)).or_default().registra(c.seq, c.ts, chegada, n),
+            DADO => subidas
+                .entry((de, c.sessao))
+                .or_default()
+                .registra(c.seq, c.ts, chegada, n),
             PEDE_RELATORIO => {
-                let r = subidas.get(&(de, c.sessao)).map(|s| s.resumo()).unwrap_or_default();
-                let resp = pacote(Cab { tipo: RELATORIO, ..c }, &r.bytes_le());
+                let r = subidas
+                    .get(&(de, c.sessao))
+                    .map(|s| s.resumo())
+                    .unwrap_or_default();
+                let resp = pacote(
+                    Cab {
+                        tipo: RELATORIO,
+                        ..c
+                    },
+                    &r.bytes_le(),
+                );
                 let _ = sock.send_to(&resp, de);
                 if relatadas.insert((de, c.sessao)) {
                     println!(
@@ -182,17 +214,27 @@ fn escuta(args: &[String]) -> io::Result<()> {
                 if !descidas.insert((de, c.sessao)) {
                     continue; // pedido repetido: a rajada já está saindo
                 }
-                let Some(p) = PedidoDescida::de(&buf[CAB..n]) else { continue };
+                let Some(p) = PedidoDescida::de(&buf[CAB..n]) else {
+                    continue;
+                };
                 let tamanho = (p.tamanho as usize).clamp(CAB + 8, 1472);
                 let mbps = p.kbps as f64 / 1000.0;
                 let dur = Duration::from_millis(p.ms.min(60_000) as u64);
-                println!("[{de}] descida pedida: {mbps:.0} Mbps por {:.0} s", dur.as_secs_f64());
+                println!(
+                    "[{de}] descida pedida: {mbps:.0} Mbps por {:.0} s",
+                    dur.as_secs_f64()
+                );
                 let s2 = sock.try_clone()?;
                 let sessao = c.sessao;
                 std::thread::spawn(move || {
                     let enviados = envia_rajada(&s2, de, DESCIDA, sessao, mbps, dur, tamanho);
                     let fim = pacote(
-                        Cab { tipo: FIM_DESCIDA, sessao, seq: enviados, ts: agora_us() },
+                        Cab {
+                            tipo: FIM_DESCIDA,
+                            sessao,
+                            seq: enviados,
+                            ts: agora_us(),
+                        },
                         &enviados.to_le_bytes(),
                     );
                     for _ in 0..5 {
@@ -220,13 +262,20 @@ fn resolve(alvo: &str) -> io::Result<SocketAddr> {
 }
 
 /// Espera um pacote de `tipo` e `sessao` até o prazo. Ignora o resto.
-fn espera(sock: &UdpSocket, buf: &mut [u8], tipo: u8, sessao: u32, prazo: Instant) -> Option<(Cab, usize)> {
+fn espera(
+    sock: &UdpSocket,
+    buf: &mut [u8],
+    tipo: u8,
+    sessao: u32,
+    prazo: Instant,
+) -> Option<(Cab, usize)> {
     loop {
         let falta = prazo.saturating_duration_since(Instant::now());
         if falta.is_zero() {
             return None;
         }
-        sock.set_read_timeout(Some(falta.max(Duration::from_millis(1)))).ok()?;
+        sock.set_read_timeout(Some(falta.max(Duration::from_millis(1))))
+            .ok()?;
         match sock.recv_from(buf) {
             Ok((n, _)) => {
                 if let Some(c) = le(&buf[..n]) {
@@ -245,7 +294,12 @@ fn liga(args: &[String]) -> io::Result<()> {
     let alvo_txt = args
         .first()
         .filter(|a| !a.starts_with("--"))
-        .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "faltou o IP: silli-sonda liga <ip>"))?;
+        .ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::InvalidInput,
+                "faltou o IP: silli-sonda liga <ip>",
+            )
+        })?;
     let alvo = resolve(alvo_txt)?;
     let segundos: f64 = opcao_num(args, "--segundos", 5.0)?;
     let n_pings: u32 = opcao_num(args, "--pings", 200)?;
@@ -269,8 +323,25 @@ fn liga(args: &[String]) -> io::Result<()> {
     let mut visto_como = None;
     for _ in 0..5 {
         let t0 = agora_us();
-        let _ = sock.send_to(&pacote(Cab { tipo: OLA, sessao: base, seq: 0, ts: t0 }, &[]), alvo);
-        if let Some((_, n)) = espera(&sock, &mut buf, OLA_RESP, base, Instant::now() + Duration::from_millis(700)) {
+        let _ = sock.send_to(
+            &pacote(
+                Cab {
+                    tipo: OLA,
+                    sessao: base,
+                    seq: 0,
+                    ts: t0,
+                },
+                &[],
+            ),
+            alvo,
+        );
+        if let Some((_, n)) = espera(
+            &sock,
+            &mut buf,
+            OLA_RESP,
+            base,
+            Instant::now() + Duration::from_millis(700),
+        ) {
             visto_como = Some(String::from_utf8_lossy(&buf[CAB..n]).to_string());
             println!(
                 "  conectou em {} ms · o outro lado te vê como {}",
@@ -295,7 +366,15 @@ fn liga(args: &[String]) -> io::Result<()> {
         for seq in 0..n_pings {
             let t0 = agora_us();
             let mut p = vec![0u8; 64];
-            escreve(&mut p, Cab { tipo: PING, sessao, seq, ts: t0 });
+            escreve(
+                &mut p,
+                Cab {
+                    tipo: PING,
+                    sessao,
+                    seq,
+                    ts: t0,
+                },
+            );
             let _ = sock.send_to(&p, alvo);
             let prazo = Instant::now() + Duration::from_millis(500);
             let mut achou = false;
@@ -338,7 +417,10 @@ fn liga(args: &[String]) -> io::Result<()> {
     // 3) Rajadas nas duas direções.
     let dur = Duration::from_secs_f64(segundos);
     println!("\nBANDA ({segundos:.0} s por teste, pacotes de {tamanho} bytes)");
-    println!("  {:<9} {:>7} {:>9} {:>8} {:>7} {:>9} {:>9} {:>9}", "sentido", "pedido", "recebido", "perda", "ordem", "fila p50", "fila p95", "fila máx");
+    println!(
+        "  {:<9} {:>7} {:>9} {:>8} {:>7} {:>9} {:>9} {:>9}",
+        "sentido", "pedido", "recebido", "perda", "ordem", "fila p50", "fila p95", "fila máx"
+    );
     for (k, &mbps) in taxas.iter().enumerate() {
         let s_sub = base + 100 + k as u32 * 2;
         let s_des = s_sub + 1;
@@ -348,8 +430,25 @@ fn liga(args: &[String]) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(300));
         let mut resumo = None;
         for _ in 0..10 {
-            let _ = sock.send_to(&pacote(Cab { tipo: PEDE_RELATORIO, sessao: s_sub, seq: 0, ts: 0 }, &[]), alvo);
-            if let Some((_, n)) = espera(&sock, &mut buf, RELATORIO, s_sub, Instant::now() + Duration::from_millis(300)) {
+            let _ = sock.send_to(
+                &pacote(
+                    Cab {
+                        tipo: PEDE_RELATORIO,
+                        sessao: s_sub,
+                        seq: 0,
+                        ts: 0,
+                    },
+                    &[],
+                ),
+                alvo,
+            );
+            if let Some((_, n)) = espera(
+                &sock,
+                &mut buf,
+                RELATORIO,
+                s_sub,
+                Instant::now() + Duration::from_millis(300),
+            ) {
                 resumo = Resumo::de(&buf[CAB..n]);
                 break;
             }
@@ -358,8 +457,18 @@ fn liga(args: &[String]) -> io::Result<()> {
 
         // descida: escuta -> liga (volta pelo buraco do NAT)
         let pedido = pacote(
-            Cab { tipo: PEDE_DESCIDA, sessao: s_des, seq: 0, ts: 0 },
-            &PedidoDescida { kbps: (mbps * 1000.0) as u32, ms: dur.as_millis() as u32, tamanho: tamanho as u16 }.bytes(),
+            Cab {
+                tipo: PEDE_DESCIDA,
+                sessao: s_des,
+                seq: 0,
+                ts: 0,
+            },
+            &PedidoDescida {
+                kbps: (mbps * 1000.0) as u32,
+                ms: dur.as_millis() as u32,
+                tamanho: tamanho as u16,
+            }
+            .bytes(),
         );
         let mut rec = Recepcao::default();
         let mut enviados_la: Option<u64> = None;
@@ -369,7 +478,10 @@ fn liga(args: &[String]) -> io::Result<()> {
         let mut pedidos = 0;
         let mut fim_em: Option<Instant> = None;
         while Instant::now() < limite {
-            if rec.recebidos() == 0 && pedidos < 5 && ultimo_pedido.elapsed() > Duration::from_millis(300) {
+            if rec.recebidos() == 0
+                && pedidos < 5
+                && ultimo_pedido.elapsed() > Duration::from_millis(300)
+            {
                 let _ = sock.send_to(&pedido, alvo);
                 ultimo_pedido = Instant::now();
                 pedidos += 1;
@@ -390,7 +502,8 @@ fn liga(args: &[String]) -> io::Result<()> {
                     if c.tipo == DESCIDA {
                         rec.registra(c.seq, c.ts, chegada, n);
                     } else if c.tipo == FIM_DESCIDA && n >= CAB + 4 {
-                        enviados_la = Some(u32::from_le_bytes(buf[CAB..CAB + 4].try_into().unwrap()) as u64);
+                        enviados_la =
+                            Some(u32::from_le_bytes(buf[CAB..CAB + 4].try_into().unwrap()) as u64);
                         fim_em.get_or_insert(Instant::now());
                     }
                 }
@@ -402,10 +515,14 @@ fn liga(args: &[String]) -> io::Result<()> {
         let enviados_desc = enviados_la.unwrap_or(r.recebidos);
         imprime_linha("descida ↓", mbps, enviados_desc, Some(r));
         if enviados_la.is_none() {
-            println!("            (não chegou o FIM da descida: perda calculada só sobre o que chegou)");
+            println!(
+                "            (não chegou o FIM da descida: perda calculada só sobre o que chegou)"
+            );
         }
     }
-    println!("\nfila = quanto cada pacote atrasou além do mais rápido (ms). Perto de 0 = rede folgada.");
+    println!(
+        "\nfila = quanto cada pacote atrasou além do mais rápido (ms). Perto de 0 = rede folgada."
+    );
     Ok(())
 }
 

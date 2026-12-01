@@ -59,7 +59,9 @@ impl Controle {
         self.perda_suave = 0.85 * self.perda_suave + 0.15 * perda;
 
         if r.fila_us > FILA_FREIA_US || perda > 0.15 {
-            let pode = self.ultimo_corte.is_none_or(|t| agora.saturating_sub(t) > 250_000);
+            let pode = self
+                .ultimo_corte
+                .is_none_or(|t| agora.saturating_sub(t) > 250_000);
             if pode {
                 self.alvo_bps *= 0.75;
                 self.ultimo_corte = Some(agora);
@@ -83,7 +85,12 @@ mod testes {
     use super::*;
 
     fn r(fila_us: u32, perdidos: u32) -> Retorno {
-        Retorno { esperados: 100, recebidos: 100 - perdidos, fila_us, ..Default::default() }
+        Retorno {
+            esperados: 100,
+            recebidos: 100 - perdidos,
+            fila_us,
+            ..Default::default()
+        }
     }
 
     #[test]

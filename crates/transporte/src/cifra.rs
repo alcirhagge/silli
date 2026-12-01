@@ -48,7 +48,16 @@ impl Cifra {
         cab[2] = VERSAO;
         cab[3] = CIFRADO;
         cab[4..12].copy_from_slice(&c.to_le_bytes());
-        let ct = self.envia.encrypt(&nonce(c), Payload { msg: claro, aad: &cab }).expect("cifrar não falha");
+        let ct = self
+            .envia
+            .encrypt(
+                &nonce(c),
+                Payload {
+                    msg: claro,
+                    aad: &cab,
+                },
+            )
+            .expect("cifrar não falha");
         let mut v = Vec::with_capacity(CAB + ct.len());
         v.extend_from_slice(&cab);
         v.extend_from_slice(&ct);
@@ -84,7 +93,11 @@ impl Cifra {
                     let n = self.vistos.len();
                     for i in (0..n).rev() {
                         let a = if i >= ws { self.vistos[i - ws] } else { 0 };
-                        let b = if bs > 0 && i > ws { self.vistos[i - ws - 1] >> (64 - bs) } else { 0 };
+                        let b = if bs > 0 && i > ws {
+                            self.vistos[i - ws - 1] >> (64 - bs)
+                        } else {
+                            0
+                        };
                         self.vistos[i] = if bs > 0 { (a << bs) | b } else { a };
                     }
                 }
@@ -103,7 +116,16 @@ impl Cifra {
         if self.ja_visto(c) {
             return None;
         }
-        let claro = self.recebe.decrypt(&nonce(c), Payload { msg: &b[CAB..], aad: &b[..CAB] }).ok()?;
+        let claro = self
+            .recebe
+            .decrypt(
+                &nonce(c),
+                Payload {
+                    msg: &b[CAB..],
+                    aad: &b[..CAB],
+                },
+            )
+            .ok()?;
         self.marca(c);
         Some(claro)
     }
@@ -141,7 +163,10 @@ mod testes {
         let p: Vec<Vec<u8>> = (0..10).map(|i| a.sela(&[i])).collect();
         assert!(b.abre(&p[5]).is_some());
         assert!(b.abre(&p[5]).is_none(), "repetido tem que ser descartado");
-        assert!(b.abre(&p[2]).is_some(), "fora de ordem (dentro da janela) passa");
+        assert!(
+            b.abre(&p[2]).is_some(),
+            "fora de ordem (dentro da janela) passa"
+        );
         assert!(b.abre(&p[9]).is_some());
         assert!(b.abre(&p[2]).is_none());
         // chave errada não abre

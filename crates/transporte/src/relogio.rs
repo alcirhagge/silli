@@ -18,7 +18,10 @@ pub struct BaseMinima {
 
 impl Default for BaseMinima {
     fn default() -> Self {
-        Self { baldes: [i64::MAX; 5], balde_atual: 0 }
+        Self {
+            baldes: [i64::MAX; 5],
+            balde_atual: 0,
+        }
     }
 }
 
