@@ -525,7 +525,7 @@ pub fn espelha(estado: Arc<Mutex<EstadoAnfitriao>>) {
             } else {
                 missed += 1;
                 if missed > 10 {
-                    estado.lock().unwrap().situacao = "aguardando o serviço do Silli…".into();
+                    estado.lock().unwrap().situacao = "aguardando o serviço do silli…".into();
                 }
             }
             let ativo = estado

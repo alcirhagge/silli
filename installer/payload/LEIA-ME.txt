@@ -1,8 +1,10 @@
-﻿Silli 0.1.0 — Build 19 — Windows x64
+﻿silli 0.1.0 — Build 20 — Windows x64
 
-Instale a Build 19 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
+Instale a Build 20 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
 
-Áudio: na barra da sessão, abra Áudio > Ouvir áudio do PC acessado. Silenciar PC acessado vem marcado: você escuta aqui enquanto os alto-falantes de lá ficam mudos. Ao desligar o áudio ou desconectar normalmente, o estado anterior de mute é restaurado. O volume do menu ajusta somente o que você escuta. A captura usa a saída padrão do Windows, sem microfone.
+Barra da sessão: Encerrar sessão está sempre à vista. Captura do mouse, Chat, Arquivos, áudio, Opções, Diagnóstico e Ctrl+Alt+Del ficam em Mais opções.
+
+Áudio: na barra da sessão, abra Mais opções > Ouvir áudio. Em Opções, Silenciar o PC acessado vem marcado: você escuta aqui enquanto os alto-falantes de lá ficam mudos. Ao desligar o áudio ou desconectar normalmente, o estado anterior de mute é restaurado. O volume do menu ajusta somente o que você escuta. A captura usa a saída padrão do Windows, sem microfone.
 
 Teclado: mantenha a janela do Silli em foco. Ctrl+Alt+Enter alterna tela cheia; Ctrl+Alt+M troca monitor. A barra tem Ctrl+Alt+Del para computadores cuja política permite sequência de segurança via serviço. O Silli não modifica essa política.
 
@@ -16,15 +18,15 @@ Esta build de teste não tem assinatura digital. A pasta licenses inclui as lice
 
 Para remover, use Configurações > Aplicativos > Silli. A configuração permanece para uma reinstalação.
 
-Diagnóstico de vídeo: abra Diagnóstico na barra para ver resolução, decodificador, luma e erros do OpenGL. A opção Decodificar por CPU troca o modo durante a sessão. A imagem volta quando chegar o próximo quadro-chave.
+Diagnóstico de vídeo: abra Mais opções > Diagnóstico para ver resolução, decodificador, luma e erros do OpenGL. A opção Decodificar pela CPU troca o modo durante a sessão. A imagem volta quando chegar o próximo quadro-chave.
 Descoberta local: o Silli procura primeiro na subrede IPv4 e usa o ponto de encontro quando a busca local falha. Instale a Build 17 nos dois PCs para usar a descoberta local.
 
 
 
-Diagnóstico de mouse e teclado: após um clique ou uma tecla, abra Diagnóstico. Com a Build 17 nos dois PCs, a barra mostra o que o anfitrião e o Windows informaram sobre a última entrada.
+Diagnóstico de mouse e teclado: após um clique ou uma tecla, abra Mais opções > Diagnóstico. Com a Build 17 nos dois PCs, a barra mostra o que o anfitrião e o Windows informaram sobre a última entrada.
 
 
-Qualidade da imagem: na barra da sessão, abra Qualidade e escolha Máxima, Alta, Média ou Econômica. As menores gastam menos internet. A imagem para por cerca de 1 segundo na troca. A escolha fica salva para cada PC. O PC acessado precisa da Build 19.
+Qualidade da imagem: na barra da sessão, abra Qualidade (em janela estreita, Mais opções > Qualidade) e escolha Máxima, Alta, Média ou Econômica. As menores gastam menos internet. A imagem para por cerca de 1 segundo na troca. A escolha fica salva para cada PC. O PC acessado precisa da Build 19.
 
 Conexões salvas: cada conexão pode ter um nome próprio (Renomear) e ficar em uma pasta (Nova pasta e Mover). Apagar uma pasta não apaga as conexões. A prévia é o papel de parede do outro PC, nunca um print da tela. Ela vai só dentro da sessão criptografada, fica salva no PC que acessou e é apagada quando você esquece a conexão. Para ela aparecer, conecte uma vez com a Build 19 nos dois PCs e a janela do Silli aberta (pode estar minimizada) no PC acessado.
 

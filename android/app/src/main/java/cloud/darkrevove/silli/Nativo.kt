@@ -27,6 +27,12 @@ object Nativo {
     const val CONECTADO = 2
     const val FIM = 3
 
+    /** Por que acabou (`Motivo` em motor.rs). */
+    const val ENCERRADA = 1
+    const val FALHOU = 2
+    const val SENHA_ERRADA = 3
+    const val INTERROMPIDA = 4
+
     class Estado(
         val fase: Int,
         val aviso: String,
@@ -37,14 +43,15 @@ object Nativo {
         val medidas: String,
         /** Última que o PC confirmou; -1 = nenhuma (PC antigo nunca confirma). */
         val qualidade: Int,
+        val motivo: Int,
     )
 
     /** null = essa sessão não existe mais (ex.: o Android reiniciou o app). */
     fun le(id: Long): Estado? {
         val c = estado(id).split('\u001f')
-        if (c.size != 11) return null
+        if (c.size != 12) return null
         val medidas = "${c[6]} qps · ${c[7]} Mbps · atraso extra ${c[8]} ms · ${c[9]} perdidos"
-        return Estado(c[0].toInt(), c[1], c[2], c[3], c[4], c[5], medidas, c[10].toInt())
+        return Estado(c[0].toInt(), c[1], c[2], c[3], c[4], c[5], medidas, c[10].toInt(), c[11].toInt())
     }
 
     @JvmStatic

@@ -40,6 +40,8 @@ mod registro;
 mod rtp;
 mod servico;
 mod social;
+mod telas;
+mod tema;
 mod transferencia;
 mod util;
 mod video_host;
@@ -70,7 +72,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "Silli 0.1.0 - Build 19";
+const TITULO_APP: &str = "silli 0.1.0 - Build 20";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}20";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -253,8 +256,8 @@ fn app() -> io::Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             windows::Win32::UI::WindowsAndMessaging::MessageBoxW(
                 None,
-                w!("O Silli já está aberto (procure a janela dele na barra de tarefas)."),
-                w!("Silli"),
+                w!("O silli já está aberto (procure a janela dele na barra de tarefas)."),
+                w!("silli"),
                 windows::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
             );
             return Ok(());
@@ -381,8 +384,21 @@ fn quem_ve(args: &[String], conectar: Option<(u32, String)>) -> io::Result<()> {
 
 // ---------------------------------------------------------------- quem vê: decodificação e rede
 
+/// Como está a conexão, do jeito que a tela inicial mostra.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Tentativa {
+    #[default]
+    Parada,
+    Conectando,
+    /// Não conectou; o motivo está em `aviso`.
+    Falhou,
+    /// Estava conectado e o outro PC parou de responder.
+    Interrompida,
+}
+
 #[derive(Default)]
 struct Painel {
+    tentativa: Tentativa,
     monitor: u8,
     monitores: u8,
     /// Com quem está a sessão (None = tela inicial).
@@ -405,6 +421,25 @@ struct Painel {
 }
 
 impl Painel {
+    /// Acompanha o que a rede está fazendo. true = a tela precisa mudar.
+    fn acompanha(&mut self, pendente: bool) -> bool {
+        let nova = match self.tentativa {
+            _ if self.autenticada => Tentativa::Parada,
+            _ if pendente => Tentativa::Conectando,
+            Tentativa::Conectando => Tentativa::Falhou,
+            outra => outra,
+        };
+        std::mem::replace(&mut self.tentativa, nova) != nova
+    }
+
+    /// A sessão caiu sem ninguém encerrar.
+    fn caiu(&mut self) {
+        if self.autenticada {
+            self.autenticada = false;
+            self.tentativa = Tentativa::Interrompida;
+        }
+    }
+
     /// Começo da sessão: nada confirmado ainda.
     fn pede_qualidade(&mut self, codigo: Option<u32>, n: u8) {
         self.codigo = codigo;
@@ -786,6 +821,8 @@ fn thread_rede(
                     }
                     pendente = None;
                     encerra_local(&mut rx, &c, &tx_dec, &som);
+                    // Cancelar ou encerrar não é falha.
+                    c.painel.lock().unwrap().tentativa = Tentativa::Parada;
                     c.aviso("");
                 }
                 Cmd::Audio(settings) => {
@@ -1237,7 +1274,7 @@ fn thread_rede(
                     }
                     let mut p = c.painel.lock().unwrap();
                     p.par = None;
-                    p.autenticada = false;
+                    p.caiu();
                     p.audio.clear();
                     p.telemetria_host.clear();
                     p.telemetria_entrada.clear();
@@ -1246,6 +1283,9 @@ fn thread_rede(
                     c.redesenha();
                 }
             }
+        }
+        if c.painel.lock().unwrap().acompanha(pendente.is_some()) {
+            c.redesenha();
         }
         // Mouse/teclado/comandos → outro PC (confiável, com repetição até confirmar).
         if rx.cifrado() && !pediu_diagnostico_entrada {
@@ -1278,6 +1318,7 @@ fn thread_rede(
         if canal.saturou() {
             canal = CanalEnvio::default();
             pendente = None;
+            c.painel.lock().unwrap().caiu();
             encerra_local(&mut rx, &c, &tx_dec, &som);
             c.aviso("Sessão encerrada: a fila de mouse e teclado deixou de avançar.");
             continue;
@@ -1427,6 +1468,8 @@ fn janela_quem_ve(
     let opcoes = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITULO_APP)
+            .with_icon(tema::icone_da_janela())
+            .with_min_inner_size([360.0, 480.0])
             .with_inner_size([1280.0, 760.0]),
         // Sem vsync: a imagem vai pra tela assim que fica pronta (vsync seguraria até 1 quadro).
         glow_options: eframe::egui_glow::GlowConfiguration {
@@ -1442,6 +1485,7 @@ fn janela_quem_ve(
         opcoes,
         Box::new(move |cc| {
             let _ = c_app.ctx.set(cc.egui_ctx.clone());
+            tema::aplica(&cc.egui_ctx);
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(h) = cc.window_handle() {
                 if let RawWindowHandle::Win32(w) = h.as_raw() {
@@ -1456,6 +1500,7 @@ fn janela_quem_ve(
             let ctx2 = cc.egui_ctx.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(Duration::from_secs(1));
+                tema::confere_movimento();
                 ctx2.request_repaint();
             });
             Ok(Box::new(AppSilli::new(
@@ -1485,6 +1530,21 @@ struct AppSilli {
     mostrar_senha_atual: bool,
     aviso_opcoes: String,
     conexoes: conexoes::Conexoes,
+    marca: Option<tema::Marca>,
+    /// Código, senha e "lembrar" da última tentativa (só na memória).
+    ultima_conexao: Option<(u32, String, bool)>,
+    /// O código já foi digitado até o fim: agora dá para apontar erro.
+    codigo_conferido: bool,
+    opcoes_abertas: bool,
+    mais_opcoes: bool,
+    /// Quem abriu cada janela recebe o foco de volta quando ela fecha.
+    dono_chat: Option<egui::Id>,
+    dono_arquivos: Option<egui::Id>,
+    arquivos_estava_aberta: bool,
+    pedido_aberto: bool,
+    foco_antes_do_pedido: Option<egui::Id>,
+    /// Até onde a barra da sessão desce: as janelas abrem abaixo dela.
+    base_da_barra: f32,
     nv12: nv12_gl::Renderer,
     origem: (usize, usize),
     rect_imagem: Option<egui::Rect>,
@@ -1581,6 +1641,17 @@ impl AppSilli {
             mostrar_senha_atual: false,
             aviso_opcoes: String::new(),
             conexoes,
+            marca: None,
+            ultima_conexao: None,
+            codigo_conferido: false,
+            opcoes_abertas: false,
+            mais_opcoes: false,
+            dono_chat: None,
+            dono_arquivos: None,
+            arquivos_estava_aberta: false,
+            pedido_aberto: false,
+            foco_antes_do_pedido: None,
+            base_da_barra: 0.0,
             nv12: nv12_gl::Renderer::default(),
             origem: (0, 0),
             rect_imagem: None,
@@ -1654,105 +1725,6 @@ impl AppSilli {
                 social::registra(&mut estado.chat, true, texto.clone());
             }
             estado.chat_saida.push_back(texto);
-        }
-    }
-
-    fn janela_chat(&mut self, ctx: &egui::Context) {
-        if !self.chat_aberto {
-            self.chat_input_focado = false;
-            self.chat_rect = None;
-            return;
-        }
-        let host = self
-            .estado
-            .lock()
-            .map(|e| e.em_sessao.is_some())
-            .unwrap_or(false)
-            && !self.c.painel.lock().map(|p| p.autenticada).unwrap_or(false);
-        let linhas = if host {
-            self.estado
-                .lock()
-                .map(|e| e.chat.iter().cloned().collect::<Vec<_>>())
-                .unwrap_or_default()
-        } else {
-            self.c
-                .chat
-                .lock()
-                .map(|e| e.iter().cloned().collect::<Vec<_>>())
-                .unwrap_or_default()
-        };
-        let ativo = if host {
-            self.estado
-                .lock()
-                .map(|e| e.em_sessao.is_some())
-                .unwrap_or(false)
-        } else {
-            self.c.painel.lock().map(|p| p.autenticada).unwrap_or(false)
-        };
-        let mut aberto = self.chat_aberto;
-        let mut draft = self.chat_input.clone();
-        let mut focado = false;
-        let mut enviar = false;
-        let mut rect = None;
-        let resposta = egui::Window::new("Chat da sessão")
-            .id(egui::Id::new("silli-chat"))
-            .open(&mut aberto)
-            .default_size(egui::vec2(360.0, 340.0))
-            .resizable(true)
-            .show(ctx, |ui| {
-                ui.set_min_width(300.0);
-                if !ativo {
-                    ui.label("O chat fica disponível durante uma sessão autenticada.");
-                }
-                egui::ScrollArea::vertical()
-                    .stick_to_bottom(true)
-                    .max_height(240.0)
-                    .show(ui, |ui| {
-                        for linha in &linhas {
-                            let remetente = if linha.local { "Você" } else { "Outro PC" };
-                            let segundos = linha.quando % 86_400;
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{remetente} {:02}:{:02}",
-                                        segundos / 3600,
-                                        (segundos / 60) % 60
-                                    ))
-                                    .small()
-                                    .weak(),
-                                );
-                                ui.label(&linha.texto);
-                            });
-                        }
-                    });
-                ui.separator();
-                ui.add_enabled_ui(ativo, |ui| {
-                    ui.horizontal(|ui| {
-                        let campo = ui.add(
-                            egui::TextEdit::singleline(&mut draft)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("Mensagem"),
-                        );
-                        focado = campo.has_focus();
-                        let enter =
-                            campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        enviar = ui.button("Enviar").clicked() || enter;
-                    });
-                });
-            });
-        if let Some(r) = resposta {
-            rect = Some(r.response.rect);
-        }
-        self.chat_aberto = aberto;
-        self.chat_input = draft;
-        self.chat_input_focado = focado && aberto;
-        self.chat_rect = rect;
-        if enviar && ativo {
-            let texto = std::mem::take(&mut self.chat_input);
-            self.envia_chat(texto);
-        }
-        if self.chat_aberto {
-            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 
@@ -1834,7 +1806,7 @@ impl AppSilli {
             match evento {
                 atualizador::EventoAtualizacao::Verificado(Ok(Some(release))) => {
                     self.atualizacao_status = format!(
-                        "Silli {} · Build {} disponível",
+                        "silli {} · Build {} disponível",
                         release.versao, release.build
                     );
                     self.atualizacao_release = Some(release);
@@ -1860,29 +1832,6 @@ impl AppSilli {
                     self.atualizacao_status = format!("Falha ao baixar a atualização: {e}");
                 }
             }
-        }
-    }
-
-    fn opcoes_atualizacao(&mut self, ui: &mut egui::Ui) {
-        ui.label(&self.atualizacao_status);
-        if let Some(release) = &self.atualizacao_release {
-            ui.label(format!(
-                "Nova versão {} · Build {} · {}",
-                release.versao,
-                release.build,
-                transferencia::bytes_humanos(release.tamanho)
-            ));
-            if ui
-                .add_enabled(
-                    !self.atualizacao_ocupada,
-                    egui::Button::new("Baixar e instalar"),
-                )
-                .clicked()
-            {
-                self.baixa_atualizacao();
-            }
-        } else if !self.atualizacao_ocupada && ui.button("Verificar agora").clicked() {
-            self.verifica_atualizacao();
         }
     }
 
@@ -2066,85 +2015,6 @@ impl AppSilli {
         }
     }
 
-    fn janela_transferencia(&mut self, ctx: &egui::Context) {
-        if !self.transfer_aberto {
-            return;
-        }
-        let state = self.c.transferencias.lock().unwrap().estado();
-        let mut aberto = self.transfer_aberto;
-        let mut enviar = false;
-        let mut aceitar = false;
-        let mut recusar = false;
-        let mut cancelar = false;
-        egui::Window::new("Transferência de arquivos")
-            .id(egui::Id::new("silli-transfer-window"))
-            .open(&mut aberto)
-            .default_width(380.0)
-            .show(ctx, |ui| {
-                ui.label("Arquivos são enviados somente na sessão cifrada e exigem aceite no PC que recebe.");
-                if let Some(oferta) = &state.oferta {
-                    ui.separator();
-                    ui.label(egui::RichText::new(format!("{} · {}", oferta.nome, transferencia::bytes_humanos(oferta.tamanho))).strong());
-                    ui.horizontal(|ui| {
-                        aceitar = ui.button("Escolher destino e aceitar").clicked();
-                        recusar = ui.button("Recusar").clicked();
-                    });
-                } else if state.ativa {
-                    ui.separator();
-                    ui.label(&state.texto);
-                    if let Some((feito, total)) = state.progresso {
-                        let fracao = if total == 0 { 0.0 } else { feito as f32 / total as f32 };
-                        ui.add(egui::ProgressBar::new(fracao.clamp(0.0, 1.0)).show_percentage().text(format!("{} / {} bytes", feito, total)));
-                    }
-                    if ui.button("Cancelar transferência").clicked() { cancelar = true; }
-                } else {
-                    ui.horizontal(|ui| {
-                        enviar = ui.button("Escolher arquivo para enviar").clicked();
-                        if ui.button("Limpar status").clicked() {
-                            self.c.transferencias.lock().unwrap().reset();
-                        }
-                    });
-                    if !state.texto.is_empty() { ui.label(&state.texto); }
-                }
-            });
-        self.transfer_aberto = aberto;
-        if enviar {
-            if let Some(path) = dialog::abrir_arquivo() {
-                let result = self.c.transferencias.lock().unwrap().iniciar_envio(&path);
-                match result {
-                    Ok(packet) => self.envia_extensao(packet),
-                    Err(e) => self.c.aviso(e),
-                }
-            }
-        }
-        if aceitar {
-            let nome = state
-                .oferta
-                .as_ref()
-                .map(|o| o.nome.clone())
-                .unwrap_or_default();
-            if let Some(path) = dialog::salvar_como(&nome) {
-                let result = { self.c.transferencias.lock().unwrap().aceitar(&path) };
-                match result {
-                    Ok(packet) => self.envia_extensao(packet),
-                    Err(e) => self.c.aviso(e),
-                }
-            }
-        }
-        if recusar {
-            let packet = { self.c.transferencias.lock().unwrap().rejeitar() };
-            if let Some(packet) = packet {
-                self.envia_extensao(packet);
-            }
-        }
-        if cancelar {
-            let packet = { self.c.transferencias.lock().unwrap().cancelar() };
-            if let Some(packet) = packet {
-                self.envia_extensao(packet);
-            }
-        }
-    }
-
     fn configura_senha_acesso(&mut self, valor: &str) {
         let nova = valor.trim().to_string();
         if !nova.is_empty() && nova.chars().count() < 12 {
@@ -2181,398 +2051,6 @@ impl AppSilli {
                 };
             }
             Err(e) => self.aviso_opcoes = format!("Não foi possível salvar a senha: {e}"),
-        }
-    }
-
-    /// Barra da sessão (a mesma na janela e na tela cheia).
-    fn barra(
-        &mut self,
-        ui: &mut egui::Ui,
-        monitor: u8,
-        monitores: u8,
-        par: SocketAddr,
-        status: &str,
-    ) {
-        let previous_audio = self.audio_cfg;
-        let mut clipboard_sync = self.clipboard_sync;
-        let (telemetria_host, video, entrada) = self
-            .c
-            .painel
-            .lock()
-            .map(|p| {
-                (
-                    p.telemetria_host.clone(),
-                    p.video.clone(),
-                    p.telemetria_entrada.clone(),
-                )
-            })
-            .unwrap_or_default();
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Silli").strong().size(15.0));
-                ui.separator();
-                let resumo = status.split(" · ").take(2).collect::<Vec<_>>().join(" · ");
-                ui.label(egui::RichText::new(resumo).small().strong());
-                ui.menu_button("Diagnóstico", |ui| {
-                    ui.label(format!("PC remoto · {par}"));
-                    ui.label(status);
-                    if !video.is_empty() {
-                        ui.label(&video);
-                    }
-                    if !telemetria_host.is_empty() {
-                        ui.label(format!("Anfitrião · {telemetria_host}"));
-                    }
-                    if !entrada.is_empty() {
-                        ui.label(format!("Mouse e teclado · {entrada}"));
-                    }
-                    if let Some(erro) = self.nv12.erro() {
-                        ui.label(format!("OpenGL: {erro}"));
-                    }
-                    let mut cpu = self.c.decoder_cpu.load(Ordering::Relaxed);
-                    if ui.checkbox(&mut cpu, "Decodificar por CPU").changed() {
-                        self.c.decoder_cpu.store(cpu, Ordering::Relaxed);
-                    }
-                });
-            });
-            ui.separator();
-            ui.horizontal_wrapped(|ui| {
-                let rotulo = if self.tela_cheia { "Sair da tela cheia" } else { "Tela cheia" };
-                if ui.button(rotulo).on_hover_text("Ctrl+Alt+Enter").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.alterna_tela_cheia(&ctx);
-                }
-                if self.mouse_capturado {
-                    if ui.button("Liberar mouse").on_hover_text("Ctrl+Alt+L").clicked() {
-                        self.mouse_capturado = false;
-                        self.captura_aviso_ate = 0.0;
-                        self.ultima_pos = None;
-                    }
-                } else if ui.button("Capturar mouse").on_hover_text("Prende o cursor e envia movimento relativo. Ctrl+Alt+L libera.").clicked() {
-                    self.mouse_capturado = true;
-                    self.captura_aviso_ate = ui.ctx().input(|i| i.time) + 3.0;
-                    self.ultima_pos = None;
-                    if self.tela_cheia { self.barra_ate = 0.0; }
-                }
-                if ui.selectable_label(self.chat_aberto, "Chat").clicked() {
-                    self.chat_aberto = !self.chat_aberto;
-                    self.mouse_capturado = false;
-                }
-                if ui.selectable_label(self.transfer_aberto, "Arquivos").clicked() { self.transfer_aberto = !self.transfer_aberto; }
-                if monitores > 1 {
-                    ui.separator();
-                    ui.menu_button(format!("Monitor {}", monitor + 1), |ui| {
-                        for i in 0..monitores {
-                            if ui.selectable_label(i == monitor, format!("Monitor {}", i + 1)).clicked() {
-                                if i != monitor {
-                                    self.manda(Ev::Controle { cmd: CMD_MONITOR, arg: i as u16 });
-                                }
-                                ui.close();
-                            }
-                        }
-                    }).response.on_hover_text("Ctrl+Alt+M · Próximo monitor");
-                }
-                self.menu_qualidade(ui);
-                ui.separator();
-                if ui.selectable_label(self.audio_cfg.ouvir, if self.audio_cfg.ouvir { "Áudio ligado" } else { "Ouvir áudio" })
-                    .on_hover_text("O áudio começa desligado por privacidade.").clicked()
-                {
-                    self.audio_cfg.ouvir = !self.audio_cfg.ouvir;
-                }
-                ui.menu_button("Opções", |ui| {
-                    ui.label("Áudio remoto");
-                    ui.add_enabled_ui(self.audio_cfg.ouvir, |ui| {
-                        ui.checkbox(&mut self.audio_cfg.silenciar, "Silenciar PC acessado")
-                            .on_hover_text("O mute anterior é restaurado ao desligar o áudio ou desconectar.");
-                        ui.add(egui::Slider::new(&mut self.audio_cfg.volume, 0.0..=1.0).text("Volume aqui"));
-                    });
-                    let text = self.c.painel.lock().unwrap().audio.clone();
-                    if !text.is_empty() { ui.separator(); ui.label(text); }
-                    ui.separator();
-                    ui.checkbox(&mut clipboard_sync, "Sincronizar texto copiado")
-                        .on_hover_text("Só envia texto durante uma sessão cifrada; ative nos dois PCs. Arquivos usam a janela Arquivos.");
-                    if !self.clipboard_status.is_empty() { ui.label(egui::RichText::new(&self.clipboard_status).small().weak()); }
-                    ui.separator();
-                    ui.label(egui::RichText::new("Atualizações").strong());
-                    self.opcoes_atualizacao(ui);
-                });
-                if ui.button("Ctrl+Alt+Del").on_hover_text("O Windows e a política local decidem se a sequência é permitida.").clicked() {
-                    self.manda(Ev::Controle { cmd: CMD_CTRL_ALT_DEL, arg: 0 });
-                }
-                if ui.button("Desconectar").on_hover_text("Encerra a sessão. O X minimiza enquanto ela estiver conectada.").clicked() {
-                    let _ = self.tx_cmd.send(Cmd::Encerrar);
-                }
-            });
-        });
-        if self.audio_cfg != previous_audio {
-            let _ = self.tx_cmd.send(Cmd::Audio(self.audio_cfg));
-        }
-        if clipboard_sync != self.clipboard_sync {
-            self.define_sync_clipboard(clipboard_sync);
-        }
-        let aviso = self.c.painel.lock().unwrap().aviso.clone();
-        if !aviso.is_empty() {
-            ui.label(aviso);
-        }
-    }
-
-    fn menu_qualidade(&mut self, ui: &mut egui::Ui) {
-        let (codigo, atual, confirmada, esperou) = {
-            let p = self.c.painel.lock().unwrap();
-            let esperou = p
-                .qualidade_pedida
-                .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
-            (p.codigo, p.qualidade, p.qualidade_confirmada, esperou)
-        };
-        let nome = qualidade::nivel(atual.into()).map_or("", |n| n.nome);
-        let rotulo = match confirmada {
-            Some(n) if n == atual => format!("Qualidade: {nome}"),
-            _ if esperou => "Qualidade".into(),
-            _ => format!("Qualidade: {nome}…"),
-        };
-        let mut escolhida = None;
-        ui.menu_button(rotulo, |ui| {
-            if esperou && confirmada.is_none() {
-                ui.label("Para trocar a qualidade, atualize o outro PC para o Build 19.");
-                return;
-            }
-            for (i, n) in qualidade::NIVEIS.iter().enumerate() {
-                let texto = format!(
-                    "{} · {} Mbps · {} quadros/s · até uns {} MB/min",
-                    n.nome,
-                    n.mbps,
-                    n.fps,
-                    n.mb_por_minuto()
-                );
-                if ui.selectable_label(i == atual as usize, texto).clicked() {
-                    escolhida = Some(i as u8);
-                    ui.close();
-                }
-            }
-            let dica = "Se travar ou gastar muita internet, escolha uma menor. Fica salva neste PC.";
-            ui.label(egui::RichText::new(dica).small().weak());
-        });
-        let Some(n) = escolhida.filter(|&n| n != atual || confirmada != Some(n)) else {
-            return;
-        };
-        self.manda(Ev::Controle {
-            cmd: CMD_QUALIDADE,
-            arg: n.into(),
-        });
-        // A confirmação anterior mostra que este PC sabe trocar: continua valendo.
-        self.c.painel.lock().unwrap().troca_qualidade(n);
-        let mut lista = self.c.recentes.lock().unwrap();
-        if let Some(r) = lista.iter_mut().find(|r| Some(r.codigo) == codigo) {
-            r.qualidade = n;
-            let _ = recentes::salva(&lista);
-        }
-    }
-
-    /// Alguém pediu pra entrar sem senha: pergunta (e traz a janela pra frente, uma vez por pedido).
-    fn pedido_de_acesso(&mut self, ctx: &egui::Context) {
-        let pedido = self.estado.lock().ok().and_then(|e| e.pedido.clone());
-        let Some(p) = pedido else { return };
-        if self.pedido_visto != p.id {
-            self.pedido_visto = p.id;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
-                egui::UserAttentionType::Critical,
-            ));
-        }
-        let mut decisao = None;
-        egui::Modal::new(egui::Id::unique("pedido_de_acesso")).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.heading("Pedido de acesso");
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(&p.nome).strong().size(18.0));
-            ui.label(egui::RichText::new(format!("de {}", p.de)).weak());
-            ui.add_space(8.0);
-            ui.label("quer VER e CONTROLAR este computador.");
-            ui.label(
-                egui::RichText::new(
-                    "Só aceite se você sabe quem é. Sem resposta em 30 s, o pedido é recusado.",
-                )
-                .small()
-                .weak(),
-            );
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .button(egui::RichText::new("  Aceitar  ").strong())
-                    .clicked()
-                {
-                    decisao = Some(true);
-                }
-                if ui.button("  Recusar  ").clicked() {
-                    decisao = Some(false);
-                }
-            });
-        });
-        if let Some(d) = decisao {
-            if let Ok(mut e) = self.estado.lock() {
-                e.decisao = Some((p.id, d));
-            }
-        }
-        ctx.request_repaint_after(Duration::from_millis(500));
-    }
-
-    /// Tela inicial: o código deste PC e o formulário pra acessar outro.
-    fn tela_inicial(&mut self, ui: &mut egui::Ui, aviso: &str) {
-        let est = self.estado.lock().map(|e| e.clone()).unwrap_or_default();
-        let mut senha_a_salvar: Option<String> = None;
-        let mut clipboard_sync = self.clipboard_sync;
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.heading(egui::RichText::new("Silli").size(32.0));
-                ui.label(egui::RichText::new("acesso remoto direto pela rede").weak());
-            });
-            ui.add_space(12.0);
-            ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("ATUALIZAÇÕES").small().weak());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.opcoes_atualizacao(ui));
-                });
-            });
-            if let Some((de, nome)) = &est.em_sessao {
-                ui.add_space(14.0);
-                egui::Frame::group(ui.style()).fill(egui::Color32::from_rgb(90, 30, 30)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(format!("●  {nome} ({de}) está acessando este PC agora")).strong().color(egui::Color32::WHITE));
-                        if ui.button("Chat").clicked() { self.chat_aberto = !self.chat_aberto; }
-                        if ui.button("Arquivos").clicked() { self.transfer_aberto = !self.transfer_aberto; }
-                        if ui.button("Encerrar acesso").clicked() {
-                            est.encerrar.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                    });
-                });
-            }
-            if !est.audio_status.is_empty() {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(&est.audio_status).strong());
-            }
-            ui.horizontal(|ui| {
-                ui.label(if est.senha_configurada { "Este PC está protegido por senha." } else { "Cada acesso precisa ser aceito neste PC." });
-            });
-            ui.collapsing("Opções de acesso", |ui| {
-                ui.label("Senha deste PC");
-                if self.cfg.senha.is_empty() {
-                    ui.label("Nenhuma senha fixa; cada pedido exige aceite manual.");
-                } else {
-                    ui.checkbox(&mut self.mostrar_senha_atual, "Revelar senha atual");
-                    if self.mostrar_senha_atual {
-                        ui.label(egui::RichText::new(&self.cfg.senha).monospace());
-                    }
-                }
-            ui.label("Nova senha (12 caracteres ou mais). Para remover a senha, use o botão abaixo.");
-                ui.add(egui::TextEdit::singleline(&mut self.nova_senha_acesso).password(true).desired_width(300.0));
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!self.nova_senha_acesso.trim().is_empty(), egui::Button::new("Salvar senha")).clicked() {
-                        senha_a_salvar = Some(self.nova_senha_acesso.clone());
-                    }
-                    if est.senha_configurada && ui.button("Remover senha e exigir aceite").clicked() {
-                        senha_a_salvar = Some(String::new());
-                    }
-                });
-                if !self.aviso_opcoes.is_empty() {
-                    ui.label(egui::RichText::new(&self.aviso_opcoes).weak());
-                }
-                ui.separator();
-                ui.checkbox(&mut clipboard_sync, "Sincronizar texto copiado durante a sessão")
-                    .on_hover_text("Só envia texto enquanto conectado e com criptografia. Ative nos dois PCs; arquivos são transferidos em Arquivos.");
-                if !self.clipboard_status.is_empty() { ui.label(egui::RichText::new(&self.clipboard_status).small().weak()); }
-            });
-            ui.add_space(30.0);
-            ui.columns(2, |col| {
-                col[0].group(|ui| {
-                    ui.set_min_height(200.0);
-                    ui.label(egui::RichText::new("ESTE PC").small().weak());
-                    ui.add_space(6.0);
-                    ui.label("Código");
-                    ui.label(egui::RichText::new(if est.codigo > 0 { formata_codigo(est.codigo) } else { "…".into() }).size(34.0).strong().monospace());
-                    ui.add_space(6.0);
-                    ui.label(if est.senha_configurada { "Acesso protegido" } else { "Acesso com aceite manual" });
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new(&est.situacao).small().weak());
-                });
-                col[1].group(|ui| {
-                    ui.set_min_height(200.0);
-                    ui.label(egui::RichText::new("ACESSAR OUTRO PC").small().weak());
-                    ui.add_space(6.0);
-                    ui.label("Código do outro PC");
-                    let r1 = ui.add(egui::TextEdit::singleline(&mut self.campo_codigo).hint_text("123 456 789").font(egui::TextStyle::Monospace).desired_width(220.0));
-                    ui.add_space(4.0);
-                    ui.label("Senha (opcional)");
-                    let r2 = ui.add(egui::TextEdit::singleline(&mut self.campo_senha).password(true).hint_text("em branco = pedir pra aceitarem").desired_width(220.0));
-                    ui.checkbox(&mut self.lembrar_senha, "lembrar a senha neste PC").on_hover_text("Guardada protegida pelo Windows (DPAPI): só o seu usuário, neste PC, consegue usar.");
-                    ui.add_space(6.0);
-                    let enter = (r1.lost_focus() || r2.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    let codigo = le_codigo(&self.campo_codigo);
-                    let pode = codigo.is_some();
-                    if (ui.add_enabled(pode, egui::Button::new("  Conectar  ")).clicked() || (enter && pode)) && codigo.is_some() {
-                        let _ = self.tx_cmd.send(Cmd::Conectar { codigo: codigo.unwrap(), senha: self.campo_senha.trim().to_string(), lembrar: self.lembrar_senha });
-                    }
-                    ui.add_space(8.0);
-                    if !aviso.is_empty() {
-                        ui.label(egui::RichText::new(aviso).weak());
-                    }
-                });
-            });
-
-            // ---- conexões salvas
-            for codigo in std::mem::take(&mut *self.c.previas_novas.lock().unwrap()) {
-                self.conexoes.renova_previa(codigo);
-            }
-            let lista = self.c.recentes.lock().map(|l| l.clone()).unwrap_or_default();
-            if !lista.is_empty() {
-                ui.add_space(16.0);
-                let acao = ui
-                    .group(|ui| {
-                        ui.set_width(ui.available_width());
-                        self.conexoes.mostra(ui, &lista)
-                    })
-                    .inner;
-                match acao {
-                    Some(conexoes::Acao::Conectar(codigo)) => {
-                        if let Some(r) = lista.into_iter().find(|r| r.codigo == codigo) {
-                            self.campo_codigo = formata_codigo(r.codigo);
-                            self.campo_senha.clear();
-                            let lembrar = r.senha.is_some();
-                            let _ = self.tx_cmd.send(Cmd::Conectar { codigo: r.codigo, senha: r.senha.unwrap_or_default(), lembrar });
-                        }
-                    }
-                    Some(acao) => {
-                        let r = self.conexoes.aplica(&acao, &mut self.c.recentes.lock().unwrap());
-                        if let Err(e) = r {
-                            self.c.aviso(format!("não consegui salvar as conexões: {e}"));
-                        }
-                    }
-                    None => {}
-                }
-            }
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(TITULO_APP).small().weak());
-                ui.label(egui::RichText::new("Na sessão: Ctrl+Alt+Enter = tela cheia · Ctrl+Alt+M = monitor · Ctrl+Alt+L = capturar/soltar mouse").small().weak());
-                ui.label(egui::RichText::new("Sessões criptografadas (X25519 + ChaCha20-Poly1305) · acessos registrados neste PC").small().weak());
-                if self.fecha_minimiza {
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Fechar a janela só minimiza: o Silli continua recebendo acesso.").small().weak());
-                    if ui.small_button("Sair do Silli (este PC fica inacessível)").clicked() {
-                        let result = if servico::instalado() {servico::para(false)} else {Ok(())};
-                        if let Err(e)=result {self.c.aviso(format!("não conseguiu parar o serviço: {e}"));}
-                        else {self.sair = true;ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);}
-                    }
-                }
-            });
-            });
-        });
-        if clipboard_sync != self.clipboard_sync {
-            self.define_sync_clipboard(clipboard_sync);
-        }
-        if let Some(nova) = senha_a_salvar {
-            self.configura_senha_acesso(&nova);
         }
     }
 
@@ -2755,6 +2233,7 @@ impl eframe::App for AppSilli {
                 self.alterna_tela_cheia(&ctx);
             }
             self.mouse_capturado = false;
+            self.base_da_barra = 0.0;
             self.atualiza_captura_mouse(&ctx, false);
             self.tela_inicial(ui, &aviso);
             self.janela_chat(&ctx);
@@ -2766,7 +2245,9 @@ impl eframe::App for AppSilli {
         let ponteiro = ctx.input(|i| i.pointer.latest_pos());
         let mut barra_rect: Option<egui::Rect> = None;
         if !self.tela_cheia {
+            let moldura = egui::Frame::new().fill(tema::CREME).inner_margin(8);
             let r = egui::Panel::top("barra")
+                .frame(moldura)
                 .show(ui, |ui| self.barra(ui, monitor, monitores, par, &status));
             barra_rect = Some(r.response.rect);
         }
@@ -2777,7 +2258,8 @@ impl eframe::App for AppSilli {
                 if let Some(erro) = self.nv12.erro() {
                     self.rect_imagem = None;
                     ui.centered_and_justified(|ui| {
-                        ui.label("Falha ao desenhar o vídeo. Consulte Diagnóstico.")
+                        let aviso = "Falha ao desenhar o vídeo. Abra Mais opções e Diagnóstico.";
+                        ui.label(tema::texto(aviso).color(tema::CREME))
                             .on_hover_text(erro);
                     });
                 } else if has_video {
@@ -2800,8 +2282,8 @@ impl eframe::App for AppSilli {
                         area.center(),
                         egui::Align2::CENTER_CENTER,
                         txt,
-                        egui::FontId::proportional(18.0),
-                        egui::Color32::GRAY,
+                        egui::FontId::proportional(16.0),
+                        tema::CREME,
                     );
                 }
             });
@@ -2814,8 +2296,11 @@ impl eframe::App for AppSilli {
                 let r = egui::Area::new(egui::Id::unique("barra_flutuante"))
                     .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 0.0))
                     .show(&ctx, |ui| {
-                        egui::Frame::popup(ui.style())
-                            .show(ui, |ui| self.barra(ui, monitor, monitores, par, &status))
+                        let tela = ui.ctx().content_rect().width();
+                        tema::painel().inner_margin(8).show(ui, |ui| {
+                            ui.set_width((tela - 48.0).min(1232.0));
+                            self.barra(ui, monitor, monitores, par, &status)
+                        })
                     });
                 let rect = r.response.rect;
                 if ponteiro.is_some_and(|p| rect.expand(8.0).contains(p)) {
@@ -2829,11 +2314,12 @@ impl eframe::App for AppSilli {
             egui::Area::new(egui::Id::unique("mouse-capturado-aviso"))
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -18.0))
                 .show(&ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.label("Mouse capturado · Ctrl+Alt+L para liberar");
+                    tema::painel().inner_margin(16).show(ui, |ui| {
+                        ui.label(tema::texto("Mouse capturado · Ctrl+Alt+L para liberar"));
                     });
                 });
         }
+        self.base_da_barra = barra_rect.map_or(0.0, |r| r.bottom());
         self.atualiza_captura_mouse(&ctx, true);
         self.entrada(&ctx, barra_rect, !egui::Popup::is_any_open(&ctx));
         self.janela_chat(&ctx);
@@ -2851,6 +2337,50 @@ impl Drop for AppSilli {
         }
         win::captura(false);
         win::solta_tudo();
+    }
+}
+
+#[cfg(test)]
+mod testes_tentativa {
+    use super::*;
+
+    #[test]
+    fn espera_sucesso_e_queda() {
+        let mut p = Painel::default();
+        assert!(!p.acompanha(false), "parada: nada muda");
+        assert!(p.acompanha(true));
+        assert_eq!(p.tentativa, Tentativa::Conectando);
+        assert!(!p.acompanha(true), "só avisa quando muda");
+        p.autenticada = true;
+        p.acompanha(true);
+        assert_eq!(p.tentativa, Tentativa::Parada);
+        p.caiu();
+        p.acompanha(false);
+        assert_eq!(p.tentativa, Tentativa::Interrompida);
+        p.acompanha(true);
+        assert_eq!(p.tentativa, Tentativa::Conectando, "tentar novamente");
+    }
+
+    #[test]
+    fn falha_nao_vira_queda_e_encerrar_nao_vira_falha() {
+        let mut p = Painel::default();
+        p.acompanha(true);
+        p.caiu(); // caiu antes de autenticar
+        p.acompanha(false);
+        assert_eq!(p.tentativa, Tentativa::Falhou);
+
+        // Cancelar, como no `Cmd::Encerrar`.
+        p.acompanha(true);
+        p.tentativa = Tentativa::Parada;
+        p.acompanha(false);
+        assert_eq!(p.tentativa, Tentativa::Parada);
+
+        // O outro PC encerrou por vontade própria.
+        p.autenticada = true;
+        p.acompanha(true);
+        p.autenticada = false;
+        p.acompanha(false);
+        assert_eq!(p.tentativa, Tentativa::Parada);
     }
 }
 
@@ -2888,53 +2418,160 @@ mod testes_tela {
         }
         recentes::salva_pastas(&["Clientes".into()]).unwrap();
 
+        // Cada cena: nome da foto, tamanho da janela e o que muda antes dela.
+        type Muda = fn(&mut AppSilli);
+        fn inicial(app: &mut AppSilli, tentativa: Tentativa, aviso: &str) {
+            let mut p = app.c.painel.lock().unwrap();
+            p.par = None;
+            p.tentativa = tentativa;
+            p.aviso = aviso.into();
+        }
+        fn sessao(app: &mut AppSilli) {
+            let mut p = app.c.painel.lock().unwrap();
+            p.tentativa = Tentativa::Parada;
+            p.aviso.clear();
+            p.par = Some("187.77.224.189:47900".parse().unwrap());
+            p.autenticada = true;
+            p.monitores = 2;
+            p.status = "D3D11VA · 60 qps (~16.7 ms/quadro) · 4.6 Mbps · rede 3/9 ms".into();
+            p.pede_qualidade(Some(606_330_449), 3);
+            p.qualidade_confirmada = Some(3);
+        }
+        const CENAS: [(&str, [f32; 2], Muda); 13] = [
+            ("inicial-1280", [1280.0, 1500.0], |_| {}),
+            ("foco-1280", [1280.0, 760.0], |a| {
+                a.campo_codigo = "606 330 449".into();
+            }),
+            ("conectando-1280", [1280.0, 760.0], |a| {
+                a.campo_codigo = "606 330 449".into();
+                inicial(a, Tentativa::Conectando, "procurando 606 330 449 na rede local…");
+            }),
+            ("queda-1280", [1280.0, 760.0], |a| {
+                a.ultima_conexao = Some((606_330_449, String::new(), false));
+                inicial(a, Tentativa::Interrompida, "sessão encerrada");
+            }),
+            ("senha-360", [360.0, 1000.0], |a| {
+                let aviso = aperto::texto_resposta(aperto::SENHA_ERRADA);
+                inicial(a, Tentativa::Falhou, aviso);
+            }),
+            ("inicial-360", [360.0, 3300.0], |a| {
+                a.campo_codigo.clear();
+                a.opcoes_abertas = true;
+                inicial(a, Tentativa::Parada, "");
+                let mut e = a.estado.lock().unwrap();
+                e.codigo = 599_702_925;
+                e.situacao = "pronto pra receber acesso".into();
+                let nome = "alguém com um nome bem comprido @ NOTEBOOK";
+                e.em_sessao = Some(("10.0.0.5:47801".parse().unwrap(), nome.into()));
+            }),
+            ("pedido-360", [360.0, 760.0], |a| {
+                a.pedido_visto = 1; // não traz a janela para a frente
+                a.estado.lock().unwrap().pedido = Some(anfitriao::PedidoAceite {
+                    nome: "alcir @ FATRA".into(),
+                    de: "10.0.0.5:47801".parse().unwrap(),
+                    id: 1,
+                });
+            }),
+            ("sessao-1280", [1280.0, 500.0], |a| {
+                let mut e = a.estado.lock().unwrap();
+                e.pedido = None;
+                e.em_sessao = None;
+                drop(e);
+                sessao(a);
+            }),
+            ("menu-1280", [1280.0, 500.0], |_| {}),
+            ("menu-fechado-1280", [1280.0, 500.0], |_| {}),
+            ("sessao-mais-1280", [1280.0, 760.0], |a| {
+                a.mais_opcoes = true;
+                a.chat_aberto = true;
+            }),
+            ("sessao-360", [360.0, 760.0], |a| {
+                a.mais_opcoes = false;
+                a.chat_aberto = false;
+            }),
+            ("sessao-mais-360", [360.0, 760.0], |a| a.mais_opcoes = true),
+        ];
+
         struct Fotografo {
             app: AppSilli,
             pasta: std::path::PathBuf,
-            quadro: u32,
+            quadro: usize,
             _canais: (mpsc::Receiver<Ev>, mpsc::Receiver<Cmd>),
         }
+        const POR_CENA: usize = 40;
         impl eframe::App for Fotografo {
-            fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-                let ctx = ui.ctx().clone();
-                let fotografa = |nome: &str| {
-                    let arquivo = self.pasta.join(nome);
-                    ctx.request_screenshot(move |foto| {
-                        let bytes = foto.pixels.iter().flat_map(|p| p.to_array()).collect();
-                        image::RgbaImage::from_raw(foto.size[0] as u32, foto.size[1] as u32, bytes)
-                            .unwrap()
-                            .save(arquivo)
-                            .unwrap();
-                    });
+            /// Clique no menu de qualidade, Esc para fechar e Tab até o botão Conectar.
+            fn raw_input_hook(&mut self, _: &egui::Context, entrada: &mut egui::RawInput) {
+                let tecla = |key, pressed| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: Default::default(),
                 };
-                self.quadro += 1;
-                match self.quadro {
-                    20 => fotografa("inicial.png"),
-                    60 => fotografa("sessao.png"),
-                    40 => {
-                        let mut p = self.app.c.painel.lock().unwrap();
-                        p.par = Some("187.77.224.189:47900".parse().unwrap());
-                        p.autenticada = true;
-                        p.monitores = 2;
-                        p.status = "D3D11VA · 60 qps · 4.6 Mbps".into();
-                        p.pede_qualidade(Some(606_330_449), 2);
-                        p.qualidade_confirmada = Some(2);
+                // A janela de teste nunca é ativada, mas o foco só aparece em janela ativa.
+                entrada.focused = true;
+                let passo = self.quadro % POR_CENA;
+                let cena = CENAS.get(self.quadro / POR_CENA).map(|c| c.0);
+                match (cena, passo) {
+                    (Some("foco-1280"), 10..18) => {
+                        let vez = passo % 2 == 0;
+                        entrada.events.push(tecla(egui::Key::Tab, vez));
                     }
-                    80 => {
-                        self.app.c.painel.lock().unwrap().par = None;
-                        self.app.sair = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    (Some("menu-1280"), 10..14) => {
+                        let pos = egui::pos2(845.0, 34.0);
+                        entrada.events.push(egui::Event::PointerMoved(pos));
+                        if passo >= 12 {
+                            entrada.events.push(egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed: passo == 12,
+                                modifiers: Default::default(),
+                            });
+                        }
+                    }
+                    (Some("menu-fechado-1280"), 2 | 3) => {
+                        entrada.events.push(tecla(egui::Key::Escape, passo == 2));
+                    }
+                    (Some("menu-fechado-1280"), 5) => {
+                        entrada.events.push(egui::Event::PointerGone);
                     }
                     _ => {}
                 }
+            }
+
+            fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+                let ctx = ui.ctx().clone();
+                let (cena, passo) = (self.quadro / POR_CENA, self.quadro % POR_CENA);
+                self.quadro += 1;
+                if let Some((nome, tamanho, muda)) = CENAS.get(cena) {
+                    if passo == 0 {
+                        muda(&mut self.app);
+                        let tamanho = egui::vec2(tamanho[0], tamanho[1]);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(tamanho));
+                    } else if passo == POR_CENA - 10 {
+                        let arquivo = self.pasta.join(format!("{nome}.png"));
+                        ctx.request_screenshot(move |foto| {
+                            let bytes = foto.pixels.iter().flat_map(|p| p.to_array()).collect();
+                            let (w, h) = (foto.size[0] as u32, foto.size[1] as u32);
+                            let foto = image::RgbaImage::from_raw(w, h, bytes).unwrap();
+                            foto.save(arquivo).unwrap();
+                        });
+                    }
+                } else if cena == CENAS.len() && passo == 0 {
+                    self.app.c.painel.lock().unwrap().par = None;
+                    self.app.sair = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
                 self.app.ui(ui, frame);
-                ctx.request_repaint_after(Duration::from_millis(30));
+                ctx.request_repaint_after(Duration::from_millis(20));
             }
         }
 
         let mut opcoes = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([1280.0, 1150.0])
+                .with_inner_size([1280.0, 760.0])
+                .with_decorations(false)
                 .with_position([-9000.0, -9000.0])
                 .with_active(false)
                 .with_taskbar(false),
@@ -2947,6 +2584,7 @@ mod testes_tela {
             Box::new(move |cc| {
                 let c: Arc<Compartilhado> = Arc::default();
                 let _ = c.ctx.set(cc.egui_ctx.clone());
+                tema::aplica(&cc.egui_ctx);
                 *c.recentes.lock().unwrap() = lista.to_vec();
                 let ((tx_ev, rx_ev), (tx_cmd, rx_cmd)) = (mpsc::channel(), mpsc::channel());
                 let cfg = Config {

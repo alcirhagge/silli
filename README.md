@@ -22,6 +22,8 @@ pelo caminho interno, sem depender da internet nem de servidor de terceiro no me
   ou Econômica) e o PC confirma. Versões antigas ignoram o pedido e continuam na Máxima.
 - **Prévia das conexões** (`crates/tela/src/papel.rs`) — miniatura do papel de parede do outro PC,
   nunca um print. Quem abre a imagem é a janela, no usuário; o serviço só repassa os pacotes.
+- **Identidade visual** — o manual é `silli-manual-claude-code.pdf`, e o kit fica em `silli/`. As peças ficam em
+  `crates/tela/src/tema.rs` (Windows) e `Visual.kt` (Android). As regras para telas novas estão no `CLAUDE.md`.
 - **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
   ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
 

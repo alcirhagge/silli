@@ -1,13 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Cores de silli/interface/silli.css. As medidas e os componentes ficam em Visual.kt. -->
 <resources>
-    <color name="fundo">#12141A</color>
-    <color name="destaque">#4C8DFF</color>
+    <color name="ameixa">#380F32</color>
+    <color name="creme">#FFF9E8</color>
+    <color name="manteiga">#FFF195</color>
+    <color name="fundo_do_dialogo">#52380F32</color>
 
-    <style name="Silli" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">@color/fundo</item>
-        <item name="android:colorAccent">@color/destaque</item>
-        <item name="android:colorPrimary">@color/fundo</item>
+    <style name="Silli" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/creme</item>
+        <item name="android:colorBackground">@color/creme</item>
+        <item name="android:colorAccent">@color/ameixa</item>
+        <item name="android:colorPrimary">@color/ameixa</item>
+        <item name="android:colorControlNormal">@color/ameixa</item>
+        <item name="android:textColorPrimary">@color/ameixa</item>
+        <item name="android:textColorSecondary">@color/ameixa</item>
+        <item name="android:fontFamily">@font/open_sans_regular</item>
+        <item name="android:windowLightStatusBar">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/creme</item>
+        <item name="android:popupMenuStyle">@style/Menu</item>
+        <item name="android:textAppearanceLargePopupMenu">@style/LinhaDoMenu</item>
+    </style>
+
+    <!-- Ameixa a 32% sobre a tela toda, inclusive atrás das barras do sistema. -->
+    <style name="Dialogo" parent="Silli">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@color/fundo_do_dialogo</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="Menu" parent="android:Widget.Material.Light.PopupMenu">
+        <item name="android:popupBackground">@drawable/painel</item>
+        <item name="android:popupElevation">0dp</item>
+    </style>
+
+    <style name="LinhaDoMenu" parent="android:TextAppearance.Material.Widget.PopupMenu.Large">
+        <item name="android:textSize">16sp</item>
+        <item name="android:textColor">@color/ameixa</item>
+        <item name="android:fontFamily">@font/open_sans_regular</item>
     </style>
 </resources>

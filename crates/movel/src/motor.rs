@@ -49,9 +49,24 @@ pub enum Fase {
     Fim = 3,
 }
 
+/// Por que acabou. Só vale na fase `Fim`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motivo {
+    #[default]
+    Nenhum = 0,
+    /// Alguém encerrou ou cancelou.
+    Encerrada = 1,
+    /// Não chegou a conectar.
+    Falhou = 2,
+    SenhaErrada = 3,
+    /// Estava conectado e o PC parou de responder.
+    Interrompida = 4,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Estado {
     pub fase: Fase,
+    pub motivo: Motivo,
     pub aviso: String,
     pub nome_pc: String,
     pub caminho: String,
@@ -115,6 +130,10 @@ impl Comum {
         e.aviso = s.into();
     }
 
+    fn motivo(&self, m: Motivo) {
+        trava(&self.estado).motivo = m;
+    }
+
     fn recado(&self, s: &str) {
         let mut e = trava(&self.estado);
         e.recado = limpa(s);
@@ -145,8 +164,18 @@ impl Motor {
         std::thread::Builder::new()
             .name("silli-rede".into())
             .spawn(move || {
-                let fim =
-                    roda(sock, pedido, &c2, rx).unwrap_or_else(|e| format!("Falha na rede: {e}"));
+                let r = roda(sock, pedido, &c2, rx);
+                {
+                    let mut e = trava(&c2.estado);
+                    if e.motivo == Motivo::Nenhum {
+                        e.motivo = match (e.fase, r.is_ok()) {
+                            (Fase::Conectado, true) => Motivo::Encerrada,
+                            (Fase::Conectado, false) => Motivo::Interrompida,
+                            _ => Motivo::Falhou,
+                        };
+                    }
+                }
+                let fim = r.unwrap_or_else(|e| format!("Falha na rede: {e}"));
                 c2.aviso(Fase::Fim, fim);
                 let mut f = trava(&c2.fila);
                 f.quadros.clear();
@@ -311,6 +340,7 @@ fn roda(
                     }
                 }
                 Ok(Cmd::Encerrar) | Err(mpsc::TryRecvError::Disconnected) => {
+                    c.motivo(Motivo::Encerrada);
                     despede(&mut rx, &mut canal)?;
                     return Ok("Sessão encerrada".into());
                 }
@@ -522,6 +552,9 @@ fn roda(
                             }
                             _ => {
                                 if cache.is_some() {
+                                    if r == aperto::SENHA_ERRADA {
+                                        c.motivo(Motivo::SenhaErrada);
+                                    }
                                     return Ok(aperto::texto_resposta(r).into());
                                 }
                             }
@@ -529,6 +562,9 @@ fn roda(
                     }
                 }
                 EventoRx::FimSessao(_) => {
+                    if conectado {
+                        c.motivo(Motivo::Interrompida);
+                    }
                     if conectado || cache.is_some() || lan.is_none() {
                         return Ok("A conexão com o PC caiu".into());
                     }
@@ -542,6 +578,7 @@ fn roda(
             c.aviso(Fase::Conectado, "");
         }
         if canal.saturou() {
+            c.motivo(Motivo::Interrompida);
             return Ok("Sessão encerrada: o PC parou de confirmar o mouse e o teclado".into());
         }
         if rx.cifrado() {
@@ -741,8 +778,41 @@ mod testes {
     fn senha_errada_nao_mostra_nada() {
         let sim = Simulador::sobe(Opcoes::default());
         let m = Motor::conecta(pedido(&sim, "zzzz-zzzz")).unwrap();
-        assert_eq!(espera_fim(&m).aviso, "senha incorreta");
+        let fim = espera_fim(&m);
+        assert_eq!(fim.aviso, "senha incorreta");
+        assert_eq!(fim.motivo, Motivo::SenhaErrada);
         sem_video(&m);
+    }
+
+    #[test]
+    fn queda_encerramento_e_falha_tem_motivos_diferentes() {
+        let abre = |sim: &Simulador| {
+            let m = Motor::conecta(pedido(sim, "abcd-efgh")).unwrap();
+            let t = Instant::now();
+            while m.estado().fase != Fase::Conectado {
+                assert!(t.elapsed() < Duration::from_secs(10), "{:?}", m.estado());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            m
+        };
+        let sim = Simulador::sobe(Opcoes::default());
+        let m = abre(&sim);
+        m.encerra();
+        assert_eq!(espera_fim(&m).motivo, Motivo::Encerrada);
+
+        let m = abre(&sim);
+        drop(sim); // o PC some sem avisar
+        assert_eq!(espera_fim(&m).motivo, Motivo::Interrompida);
+
+        let sim = Simulador::sobe(Opcoes::default());
+        let mut p = pedido(&sim, "abcd-efgh");
+        p.codigo += 1;
+        let m = Motor::conecta(p).unwrap();
+        assert_eq!(espera_fim(&m).motivo, Motivo::Falhou);
+
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        m.encerra();
+        assert_eq!(espera_fim(&m).motivo, Motivo::Encerrada, "cancelar não é falha");
     }
 
     #[test]

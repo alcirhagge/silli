@@ -835,6 +835,20 @@ pub fn pediu_captura_mouse() -> bool {
     PEDIU_CAPTURA_MOUSE.swap(false, Ordering::Relaxed)
 }
 
+/// Opção "Efeitos de animação" do Windows. Na dúvida, ligada.
+pub fn animacoes_ligadas() -> bool {
+    let mut ligadas = windows::core::BOOL(1);
+    let _ = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut ligadas as *mut _ as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ligadas.as_bool()
+}
+
 pub fn janela_em_foco() -> bool {
     let alvo = JANELA.load(Ordering::Relaxed);
     if alvo == 0 {

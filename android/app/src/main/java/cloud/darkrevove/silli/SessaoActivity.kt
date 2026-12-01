@@ -1,8 +1,9 @@
 package cloud.darkrevove.silli
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -10,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
@@ -43,10 +45,14 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var teclas: View
     private lateinit var espera: TextView
     private lateinit var medidas: TextView
-    private lateinit var botaoMonitor: TextView
-    private lateinit var botaoModo: TextView
-    private lateinit var botaoQualidade: TextView
-    private val botoesMod = HashMap<Int, TextView>()
+    private lateinit var conectadoA: TextView
+    private lateinit var rodape: LinearLayout
+    private lateinit var fixa: LinearLayout
+    private lateinit var acoes: View
+    private lateinit var botaoMonitor: Visual.Botao
+    private lateinit var botaoModo: Visual.Botao
+    private lateinit var botaoQualidade: Visual.Botao
+    private val botoesMod = HashMap<Int, Visual.Botao>()
 
     private val prefs by lazy { getSharedPreferences("opcoes", Context.MODE_PRIVATE) }
 
@@ -62,6 +68,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 Toast.makeText(this@SessaoActivity, e.recado, Toast.LENGTH_LONG).show()
             }
             medidas.text = "${e.nomePc} · ${e.medidas}"
+            val nome = "Conectado a ${e.nomePc}"
+            if (!conectadoA.text.endsWith(nome)) Visual.estado(conectadoA, Visual.CONECTADO, nome)
             if (e.fase == Nativo.CONECTADO && pediuQualidade == 0L) pedeQualidade()
             if (e.qualidade != confirmada) {
                 confirmada = e.qualidade
@@ -92,7 +100,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         val esperou = SystemClock.elapsedRealtime() - pediuQualidade > 4000
         if (confirmada < 0) {
             val aviso = if (pediuQualidade > 0 && esperou) {
-                "Para trocar a qualidade, atualize o PC para o Build 19."
+                "Para trocar a qualidade, atualize o PC para o Build 19 ou mais novo."
             } else {
                 "Esperando a resposta do PC…"
             }
@@ -136,9 +144,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         }
         monta()
         teclado.aoMudar = {
-            botoesMod.forEach { (mod, b) ->
-                Visual.pinta(b, if (mod in teclado.presos) Visual.DESTAQUE else Visual.BOTAO)
-            }
+            botoesMod.forEach { (mod, b) -> b.marcado = mod in teclado.presos }
         }
         tela.video.holder.addCallback(this)
     }
@@ -146,23 +152,24 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private fun monta() {
         tela = TelaRemota(this, teclado, ::evento)
         tela.touchpad = prefs.getBoolean("touchpad", true)
-        espera = Visual.texto(this, "Esperando a imagem do PC…", 16f, Visual.FRACO).apply {
+        espera = Visual.texto(this, "Esperando a imagem do PC…", Visual.CREME).apply {
             gravity = Gravity.CENTER
         }
-        medidas = Visual.texto(this, "", 12f, Visual.TEXTO).apply {
-            background = Visual.caixa(context, 0xB0000000.toInt(), 8)
-            val p = Visual.dp(context, 6)
-            setPadding(p, p / 2, p, p / 2)
+        medidas = Visual.rotulo(this, "").apply {
+            setBackgroundColor(Visual.CREME)
+            val p = Visual.dp(context, 8)
+            setPadding(p, p, p, p)
             visibility = View.GONE
         }
         val area = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
             addView(tela, MATCH_PARENT, MATCH_PARENT)
             addView(espera, MATCH_PARENT, MATCH_PARENT)
             addView(
                 medidas,
                 FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START),
             )
-            val mostrar = Visual.botao(context, "☰", 0x992A303D.toInt()) {
+            val mostrar = botao("☰") {
                 barra.visibility = if (barra.visibility == View.GONE) View.VISIBLE else View.GONE
             }
             mostrar.contentDescription = "Mostrar ou esconder a barra"
@@ -174,37 +181,53 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             )
         }
 
-        botaoMonitor = Visual.botao(this, "Monitor 1") { escolheMonitor(it) }
+        botaoMonitor = botao("Monitor 1") { escolheMonitor(it) }
         botaoMonitor.visibility = View.GONE
-        botaoModo = Visual.botao(this, "") {
+        botaoModo = botao("") {
             tela.touchpad = !tela.touchpad
             prefs.edit().putBoolean("touchpad", tela.touchpad).apply()
             mostraModo()
         }
         mostraModo()
         qualidade = prefs.getInt(chaveQualidade(), 0).coerceIn(Nativo.QUALIDADES.indices)
-        botaoQualidade = Visual.botao(this, "") { escolheQualidade(it) }
+        botaoQualidade = botao("") { escolheQualidade(it) }
         mostraQualidade()
-        val acoes = linha(
-            Visual.botao(this, "Teclado") { alternaTeclado() },
+        acoes = linha(
+            botao("Teclado") { alternaTeclado() },
             botaoModo,
-            Visual.botao(this, "Botão direito") { tela.cliqueDireito() },
+            botao("Botão direito") { tela.cliqueDireito() },
             botaoMonitor,
             botaoQualidade,
-            Visual.botao(this, "Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
-            Visual.botao(this, "Medidas") {
+            botao("Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
+            botao("Medidas") {
                 medidas.visibility =
                     if (medidas.visibility == View.GONE) View.VISIBLE else View.GONE
             },
-            Visual.botao(this, "Ajuda") { ajuda() },
-            Visual.botao(this, "Sair", 0xFF8E2F3A.toInt()) { sai() },
+            botao("Ajuda") { ajuda() },
         )
+        conectadoA = Visual.texto(this, "").apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val encerrar = Visual.principal(this, "Encerrar sessão") { sai() }
+        encerrar.isFocusable = false
+        fixa = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val p = Visual.dp(context, 8)
+            setPadding(p, p, p, 0)
+            addView(conectadoA, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(
+                encerrar,
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = p },
+            )
+        }
+        rodape = LinearLayout(this)
 
         fun tecla(nome: String, scan: Int, vararg mods: Int) =
-            Visual.botao(this, nome) { teclado.tecla(scan, *mods) }
+            botao(nome) { teclado.tecla(scan, *mods) }
 
         fun mod(nome: String, scan: Int) =
-            Visual.botao(this, nome) { teclado.alterna(scan) }.also { botoesMod[scan] = it }
+            botao(nome) { teclado.alterna(scan) }.also { botoesMod[scan] = it }
 
         teclas = linha(
             tecla("Esc", Scan.ESC),
@@ -233,13 +256,13 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
         barra = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Visual.FUNDO)
             addView(teclas, MATCH_PARENT, WRAP_CONTENT)
-            addView(acoes, MATCH_PARENT, WRAP_CONTENT)
+            addView(rodape, MATCH_PARENT, WRAP_CONTENT)
         }
+        arrumaRodape(resources.configuration)
         val raiz = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Visual.FUNDO)
+            setBackgroundColor(Visual.CREME)
             addView(area, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
             addView(barra, MATCH_PARENT, WRAP_CONTENT)
         }
@@ -248,9 +271,36 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         tela.requestFocus()
     }
 
+    /** Sem foco: o teclado físico continua indo para o PC. */
+    private fun botao(nome: String, toque: (View) -> Unit) =
+        Visual.secundario(this, nome, toque).apply { isFocusable = false }
+
+    /** Em pé, duas linhas; deitado, uma só, para sobrar altura para a imagem. */
+    private fun arrumaRodape(c: Configuration) {
+        val deitado = c.orientation == Configuration.ORIENTATION_LANDSCAPE
+        rodape.removeAllViews()
+        rodape.orientation = if (deitado) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        rodape.gravity = Gravity.CENTER_VERTICAL
+        fixa.setPadding(fixa.paddingLeft, fixa.paddingLeft, fixa.paddingRight, 0)
+        if (deitado) {
+            fixa.setPadding(fixa.paddingLeft, 0, fixa.paddingRight, 0)
+            val largura = Visual.dp(this, 330)
+            rodape.addView(acoes, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            rodape.addView(fixa, LinearLayout.LayoutParams(largura, WRAP_CONTENT))
+        } else {
+            rodape.addView(fixa, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            rodape.addView(acoes, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+    }
+
+    override fun onConfigurationChanged(nova: Configuration) {
+        super.onConfigurationChanged(nova)
+        arrumaRodape(nova)
+    }
+
     private fun linha(vararg botoes: View) = HorizontalScrollView(this).apply {
         isHorizontalScrollBarEnabled = false
-        val m = Visual.dp(context, 3)
+        val m = Visual.dp(context, 4)
         val dentro = LinearLayout(context)
         dentro.setPadding(m, m, m, m)
         botoes.forEach { b ->
@@ -292,30 +342,28 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun ajuda() {
-        AlertDialog.Builder(this)
-            .setTitle("Gestos")
-            .setMessage(
-                "• Toque: clique\n" +
-                    "• Segurar ou tocar com 2 dedos: botão direito\n" +
-                    "• Tocar, tocar de novo e arrastar: arrastar ou selecionar\n" +
-                    "• 2 dedos arrastando: rolar a página\n" +
-                    "• Pinça: zoom\n\n" +
-                    "Touchpad: o dedo empurra o cursor.\n" +
-                    "Toque direto: o clique vai onde você tocar.\n\n" +
-                    "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.",
-            )
-            .setPositiveButton("Entendi", null)
-            .show()
-    }
+    private fun ajuda() = Visual.dialogo(
+        this,
+        "Gestos",
+        "• Toque: clique\n" +
+            "• Segurar ou tocar com 2 dedos: botão direito\n" +
+            "• Tocar, tocar de novo e arrastar: arrastar ou selecionar\n" +
+            "• 2 dedos arrastando: rolar a página\n" +
+            "• Pinça: zoom\n\n" +
+            "Touchpad: o dedo empurra o cursor.\n" +
+            "Toque direto: o clique vai onde você tocar.\n\n" +
+            "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.",
+        "Entendi",
+        null,
+    ) {}
 
-    private fun sai() {
-        AlertDialog.Builder(this)
-            .setMessage("Desconectar deste PC?")
-            .setPositiveButton("Desconectar") { _, _ -> abandona.run() }
-            .setNegativeButton("Continuar", null)
-            .show()
-    }
+    private fun sai() = Visual.dialogo(
+        this,
+        "Encerrar sessão",
+        "Desconectar deste PC?",
+        "Encerrar sessão",
+        "Continuar",
+    ) { abandona.run() }
 
     @Deprecated("O gesto novo de voltar está desligado no manifesto")
     override fun onBackPressed() = sai()

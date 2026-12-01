@@ -10,7 +10,7 @@
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:icon="@mipmap/ic_silli"
-        android:label="Silli"
+        android:label="silli"
         android:supportsRtl="false"
         android:theme="@style/Silli">
 

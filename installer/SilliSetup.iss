@@ -6,16 +6,17 @@
 AppId={{7E7CFA0A-00DF-40AC-83D4-2147A827E746}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName=Silli 0.1.0 - Build 19
+AppVerName=silli 0.1.0 - Build 20
 AppPublisher=Silli
 AppPublisherURL=https://darkrevove.cloud/silli/
 DefaultDirName={autopf}\Silli
 DefaultGroupName=Silli
-UninstallDisplayName=Silli 0.1.0
+UninstallDisplayName=silli 0.1.0
+SetupIconFile=..\silli\icones\silli.ico
 UninstallDisplayIcon={app}\silli.exe
 LicenseFile=payload\FFmpeg-LICENSE.txt
 OutputDir=output
-OutputBaseFilename=Silli-Setup-Windows-x64-Build19
+OutputBaseFilename=Silli-Setup-Windows-x64-Build20
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -24,7 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
-VersionInfoVersion=0.1.0.19
+VersionInfoVersion=0.1.0.20
 VersionInfoCompany=Silli
 VersionInfoDescription=Silli Windows x64 Installer
 VersionInfoProductName=Silli
@@ -51,6 +52,7 @@ Source: "payload\LEIA-ME.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\FFmpeg-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\FFmpeg-BUILD.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\FFmpeg-source-a35157abb9.tar.gz"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "..\silli\fontes\OFL.txt"; DestDir: "{app}\licenses"; DestName: "OpenSans-OFL.txt"; Flags: ignoreversion
 Source: "payload\licenses\OpenH264-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\licenses\Opus-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\licenses\opus2-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

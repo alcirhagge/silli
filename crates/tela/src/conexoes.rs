@@ -2,11 +2,14 @@
 
 use crate::papel;
 use crate::recentes::{self, Recente};
+use crate::tema::{self, principal, rotulo, secundario, subtitulo, texto, titulo};
 use eframe::egui;
 use silli_ponto::formata_codigo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-const CARTAO: f32 = 250.0;
+/// Largura mínima do cartão e espaço entre eles.
+const CARTAO: f32 = 300.0;
+const VAO: f32 = 24.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acao {
@@ -31,6 +34,8 @@ enum Edicao {
 #[derive(Default)]
 pub struct Conexoes {
     pastas: Vec<String>,
+    /// Pastas recolhidas (em minúsculas), até fechar o programa.
+    fechadas: HashSet<String>,
     edicao: Option<Edicao>,
     texto: String,
     focar: bool,
@@ -64,13 +69,14 @@ impl Conexoes {
         self.focar = true;
     }
 
-    /// Campo de texto com Salvar e Cancelar (Enter e Esc também). Some(texto) = salvar.
-    fn campo(&mut self, ui: &mut egui::Ui, dica: &str, largura: f32) -> Option<String> {
-        let campo = egui::TextEdit::singleline(&mut self.texto)
-            .hint_text(dica)
+    /// Campo com Salvar e Cancelar (Enter e Esc também). Some(texto) = salvar.
+    fn campo(&mut self, ui: &mut egui::Ui, nome: &str, dica: &str) -> Option<String> {
+        let largura = ui.available_width().min(tema::FORMULARIO);
+        let editor = egui::TextEdit::singleline(&mut self.texto)
+            .hint_text(dica.to_string())
             .char_limit(80)
             .desired_width(largura);
-        let r = ui.add(campo);
+        let r = tema::campo(ui, nome, editor, None);
         if std::mem::take(&mut self.focar) {
             r.request_focus();
             r.scroll_to_me(None);
@@ -78,9 +84,9 @@ impl Conexoes {
         let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         let esc = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
         let (mut salvar, mut cancelar) = (enter, esc);
-        ui.horizontal(|ui| {
-            salvar |= ui.small_button("Salvar").clicked();
-            cancelar |= ui.small_button("Cancelar").clicked();
+        ui.horizontal_wrapped(|ui| {
+            salvar |= ui.add(principal("Salvar")).clicked();
+            cancelar |= ui.add(secundario("Cancelar")).clicked();
         });
         if salvar || cancelar {
             self.edicao = None;
@@ -88,17 +94,30 @@ impl Conexoes {
         salvar.then(|| std::mem::take(&mut self.texto))
     }
 
-    pub fn mostra(&mut self, ui: &mut egui::Ui, lista: &[Recente]) -> Option<Acao> {
+    /// `conectando`: já há uma tentativa em andamento; não deixa começar outra.
+    pub fn mostra(
+        &mut self,
+        ui: &mut egui::Ui,
+        lista: &[Recente],
+        conectando: bool,
+    ) -> Option<Acao> {
         let mut acao = None;
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("CONEXÕES SALVAS").small().weak());
-            if ui.small_button("+ Nova pasta").clicked() {
-                self.edita(Edicao::NovaPasta(None), "");
-            }
-        });
+        let mut nova = false;
+        if ui.available_width() < tema::FORMULARIO {
+            ui.add(egui::Label::new(titulo("Conexões salvas")).wrap());
+            nova = ui.add(secundario("Nova pasta")).clicked();
+        } else {
+            tema::linha(ui, |ui| {
+                ui.label(titulo("Conexões salvas"));
+                ui.add_space(8.0);
+                nova = ui.add(secundario("Nova pasta")).clicked();
+            });
+        }
+        if nova {
+            self.edita(Edicao::NovaPasta(None), "");
+        }
         if let Some(Edicao::NovaPasta(codigo)) = self.edicao.clone() {
-            ui.label("Nome da nova pasta");
-            if let Some(nome) = self.campo(ui, "Ex.: Trabalho", CARTAO) {
+            if let Some(nome) = self.campo(ui, "Nome da nova pasta", "Ex.: Trabalho") {
                 acao = Some(Acao::NovaPasta(nome, codigo));
             }
         }
@@ -111,127 +130,159 @@ impl Conexoes {
             if pasta.is_empty() && dentro.is_empty() {
                 continue;
             }
-            ui.add_space(6.0);
-            let id = ui.make_persistent_id(("pasta", pasta.to_lowercase()));
-            let estado = egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                id,
-                true,
-            );
-            estado
-                .show_header(ui, |ui| self.titulo(ui, pasta, dentro.len(), &mut acao))
-                .body_unindented(|ui| {
-                    if dentro.is_empty() {
-                        let dica = "Pasta vazia. Use “Mover” em uma conexão para trazê-la.";
-                        ui.label(egui::RichText::new(dica).small().weak());
-                    }
-                    let vao = ui.spacing().item_spacing.x;
-                    let colunas = ((ui.available_width() + vao) / (CARTAO + 14.0 + vao)) as usize;
-                    for (n, linha) in dentro.chunks(colunas.max(1)).enumerate() {
-                        ui.push_id(n, |ui| {
-                            ui.horizontal_top(|ui| {
-                                for r in linha {
-                                    self.cartao(ui, r, &mut acao);
-                                }
-                            });
-                        });
+            ui.add_space(8.0);
+            let aberta = ui
+                .push_id(("pasta", pasta.to_lowercase()), |ui| {
+                    self.titulo(ui, pasta, dentro.len(), &mut acao)
+                })
+                .inner;
+            if !aberta {
+                continue;
+            }
+            if dentro.is_empty() {
+                let dica = "Pasta vazia. Use “Mover” em uma conexão para trazê-la.";
+                ui.add(egui::Label::new(rotulo(dica)).wrap());
+            }
+            // Quantos cartões de pelo menos 300 px cabem; eles dividem a linha por igual.
+            let total = ui.available_width();
+            let colunas = (((total + VAO) / (CARTAO + VAO)) as usize).max(1);
+            let largura = ((total - VAO * (colunas - 1) as f32) / colunas as f32)
+                .floor()
+                .min(tema::FORMULARIO);
+            for linha in dentro.chunks(colunas) {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = VAO;
+                    for r in linha {
+                        self.cartao(ui, r, largura, conectando, &mut acao);
                     }
                 });
+                ui.add_space(VAO - 8.0);
+            }
         }
         acao
     }
 
-    fn titulo(&mut self, ui: &mut egui::Ui, pasta: &str, n: usize, acao: &mut Option<Acao>) {
+    /// Linha da pasta. Devolve se ela está aberta.
+    fn titulo(
+        &mut self,
+        ui: &mut egui::Ui,
+        pasta: &str,
+        n: usize,
+        acao: &mut Option<Acao>,
+    ) -> bool {
+        let chave = pasta.to_lowercase();
+        let mut aberta = !self.fechadas.contains(&chave);
         if !pasta.is_empty() && self.edicao == Some(Edicao::Pasta(pasta.to_string())) {
-            if let Some(novo) = self.campo(ui, pasta, 180.0) {
+            if let Some(novo) = self.campo(ui, "Nome da pasta", pasta) {
                 *acao = Some(Acao::RenomearPasta(pasta.to_string(), novo));
             }
-            return;
+            return aberta;
         }
-        let titulo = if pasta.is_empty() { "Sem pasta" } else { pasta };
-        ui.label(egui::RichText::new(titulo).strong());
-        ui.label(egui::RichText::new(format!("({n})")).weak());
-        if pasta.is_empty() {
-            return;
-        }
-        if ui.small_button("Renomear pasta").clicked() {
-            self.edita(Edicao::Pasta(pasta.to_string()), pasta);
-        }
-        let apagar = ui
-            .small_button("Apagar pasta")
-            .on_hover_text("As conexões não são apagadas: vão para “Sem pasta”.");
-        if apagar.clicked() {
-            *acao = Some(Acao::ApagarPasta(pasta.to_string()));
-        }
+        let nome = if pasta.is_empty() { "Sem pasta" } else { pasta };
+        ui.horizontal_wrapped(|ui| {
+            let (sinal, verbo) = if aberta {
+                ("−", "Recolher")
+            } else {
+                ("+", "Abrir")
+            };
+            let botao = secundario(sinal).descricao(format!("{verbo} {nome}"));
+            if ui.add(botao).clicked() {
+                aberta = !aberta;
+                if aberta {
+                    self.fechadas.remove(&chave);
+                } else {
+                    self.fechadas.insert(chave);
+                }
+            }
+            ui.add(egui::Label::new(subtitulo(nome)).wrap());
+            ui.label(rotulo(format!("({n})")));
+            if pasta.is_empty() {
+                return;
+            }
+            if ui.add(secundario("Renomear pasta")).clicked() {
+                self.edita(Edicao::Pasta(pasta.to_string()), pasta);
+            }
+            let apagar = ui
+                .add(secundario("Apagar pasta"))
+                .on_hover_text("As conexões não são apagadas: vão para “Sem pasta”.");
+            if apagar.clicked() {
+                *acao = Some(Acao::ApagarPasta(pasta.to_string()));
+            }
+        });
+        aberta
     }
 
-    fn cartao(&mut self, ui: &mut egui::Ui, r: &Recente, acao: &mut Option<Acao>) {
-        ui.push_id(r.codigo, |ui| {
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(CARTAO);
-                    if self.previa(ui, r).double_clicked() {
-                        *acao = Some(Acao::Conectar(r.codigo));
-                    }
-                    if self.edicao == Some(Edicao::Nome(r.codigo)) {
-                        if let Some(novo) = self.campo(ui, &r.nome, CARTAO) {
-                            *acao = Some(Acao::Renomear(r.codigo, novo));
-                        }
-                    } else {
-                        let texto = egui::RichText::new(nome(r)).strong();
-                        ui.add(egui::Label::new(texto).truncate());
-                    }
-                    let detalhe = format!(
-                        "{} · {}",
-                        formata_codigo(r.codigo),
-                        recentes::ha_quanto(r.quando)
-                    );
-                    ui.label(egui::RichText::new(detalhe).small().weak().monospace());
-                    let acesso = if r.senha.is_some() {
-                        "senha salva"
-                    } else {
-                        "pede aceite"
-                    };
-                    ui.label(egui::RichText::new(acesso).small());
-                    ui.horizontal(|ui| {
-                        if ui.button("Conectar").clicked() {
-                            *acao = Some(Acao::Conectar(r.codigo));
-                        }
-                        if ui.button("Renomear").clicked() {
-                            self.edita(Edicao::Nome(r.codigo), nome(r));
-                        }
-                        ui.menu_button("Mover", |ui| self.menu_mover(ui, r, acao));
-                        let esquecer = ui
-                            .button("×")
-                            .on_hover_text("Esquecer conexão e senha salva");
-                        if esquecer.clicked() {
-                            *acao = Some(Acao::Esquecer(r.codigo));
-                        }
-                    });
-                });
+    fn cartao(
+        &mut self,
+        ui: &mut egui::Ui,
+        r: &Recente,
+        largura: f32,
+        conectando: bool,
+        acao: &mut Option<Acao>,
+    ) {
+        // 24 px de respiro e 2 px de borda de cada lado.
+        let dentro = largura - 52.0;
+        let conteudo = |ui: &mut egui::Ui| {
+            ui.set_width(dentro);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            if self.previa(ui, r, dentro).double_clicked() && !conectando {
+                *acao = Some(Acao::Conectar(r.codigo));
+            }
+            if self.edicao == Some(Edicao::Nome(r.codigo)) {
+                if let Some(novo) = self.campo(ui, "Nome da conexão", &r.nome) {
+                    *acao = Some(Acao::Renomear(r.codigo, novo));
+                }
+            } else {
+                ui.add(egui::Label::new(subtitulo(nome(r))).truncate());
+            }
+            let acesso = if r.senha.is_some() {
+                "senha salva"
+            } else {
+                "pede aceite"
+            };
+            ui.label(texto(formata_codigo(r.codigo)));
+            let detalhe = format!("{} · {acesso}", recentes::ha_quanto(r.quando));
+            ui.add(egui::Label::new(rotulo(detalhe)).wrap());
+            let conectar = principal("Conectar").largura(dentro);
+            if ui.add_enabled(!conectando, conectar).clicked() {
+                *acao = Some(Acao::Conectar(r.codigo));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(secundario("Renomear")).clicked() {
+                    self.edita(Edicao::Nome(r.codigo), nome(r));
+                }
+                tema::menu(ui, secundario("Mover"), |ui| self.menu_mover(ui, r, acao));
             });
+            let esquecer = ui
+                .add(secundario("Esquecer").descricao(format!("Esquecer {}", nome(r))))
+                .on_hover_text("Apaga a conexão, a senha salva e a prévia.");
+            if esquecer.clicked() {
+                *acao = Some(Acao::Esquecer(r.codigo));
+            }
+        };
+        ui.push_id(r.codigo, |ui| {
+            tema::cartao().show(ui, |ui| ui.vertical(conteudo));
         });
     }
 
     fn menu_mover(&mut self, ui: &mut egui::Ui, r: &Recente, acao: &mut Option<Acao>) {
         for pasta in std::iter::once("").chain(self.pastas.iter().map(String::as_str)) {
             let aqui = recentes::mesma_pasta(&r.pasta, pasta);
-            let rotulo = if pasta.is_empty() { "Sem pasta" } else { pasta };
-            if ui.selectable_label(aqui, rotulo).clicked() {
+            let nome = if pasta.is_empty() { "Sem pasta" } else { pasta };
+            if tema::item(ui, aqui, nome).clicked() {
                 if !aqui {
                     *acao = Some(Acao::Mover(r.codigo, pasta.to_string()));
                 }
                 ui.close();
             }
         }
-        ui.separator();
-        if ui.button("Nova pasta…").clicked() {
+        if tema::item(ui, false, "Criar outra pasta").clicked() {
             self.edita(Edicao::NovaPasta(Some(r.codigo)), "");
             ui.close();
         }
     }
 
-    fn previa(&mut self, ui: &mut egui::Ui, r: &Recente) -> egui::Response {
+    fn previa(&mut self, ui: &mut egui::Ui, r: &Recente, largura: f32) -> egui::Response {
         let textura = self.previas.entry(r.codigo).or_insert_with(|| {
             let img = papel::abre(&std::fs::read(recentes::previa(r.codigo)).ok()?)?;
             let tamanho = [img.width() as usize, img.height() as usize];
@@ -239,26 +290,27 @@ impl Conexoes {
             let nome = format!("previa-{}", r.codigo);
             Some(ui.ctx().load_texture(nome, cor, Default::default()))
         });
-        let altura = CARTAO * papel::ALTURA as f32 / papel::LARGURA as f32;
-        let (area, resposta) =
-            ui.allocate_exact_size(egui::vec2(CARTAO, altura), egui::Sense::click());
+        let altura = largura * papel::ALTURA as f32 / papel::LARGURA as f32;
+        // Só um atalho do mouse: pelo teclado existe o botão Conectar.
+        let sentido = egui::Sense::CLICK;
+        let (area, resposta) = ui.allocate_exact_size(egui::vec2(largura, altura), sentido);
         if let Some(t) = textura {
-            egui::Image::new(&*t).corner_radius(4.0).paint_at(ui, area);
+            egui::Image::new(&*t).corner_radius(8.0).paint_at(ui, area);
             return resposta.on_hover_text("Dois cliques: conectar");
         }
         let p = ui.painter();
-        p.rect_filled(area, 4.0, ui.visuals().faint_bg_color);
+        p.rect_filled(area, 8.0, tema::MANTEIGA);
         let letra = nome(r).chars().next().unwrap_or('?').to_uppercase();
         p.text(
             area.center(),
             egui::Align2::CENTER_CENTER,
             letra,
-            egui::FontId::proportional(48.0),
-            ui.visuals().weak_text_color(),
+            tema::letra_grande(),
+            tema::AMEIXA,
         );
         resposta.on_hover_text(
             "Dois cliques: conectar\n\
-             O papel de parede aparece depois de conectar num PC com o Build 19 aberto.",
+             O papel de parede aparece depois de conectar num PC com o silli atualizado e aberto.",
         )
     }
 
@@ -324,6 +376,8 @@ mod testes {
         conexoes: Conexoes,
         lista: Vec<Recente>,
         acoes: Vec<Acao>,
+        conectando: bool,
+        pronta: bool,
     }
 
     fn conexao(codigo: u32, nome: &str, pasta: &str) -> Recente {
@@ -340,6 +394,10 @@ mod testes {
 
     /// Janela só na memória. As mudanças valem na lista, sem gravar nada no disco.
     fn abre(pastas: &[&str], lista: Vec<Recente>) -> Harness<'static, Tela> {
+        abre_com(1000.0, pastas, lista)
+    }
+
+    fn abre_com(largura: f32, pastas: &[&str], lista: Vec<Recente>) -> Harness<'static, Tela> {
         let tela = Tela {
             conexoes: Conexoes {
                 pastas: pastas.iter().map(|p| p.to_string()).collect(),
@@ -347,18 +405,26 @@ mod testes {
             },
             lista,
             acoes: Vec::new(),
+            conectando: false,
+            pronta: false,
         };
         let mut h = Harness::builder()
-            .with_size(egui::vec2(1200.0, 900.0))
+            .with_size(egui::vec2(largura, 1800.0))
             .build_ui_state(
                 |ui, t: &mut Tela| {
-                    if let Some(acao) = t.conexoes.mostra(ui, &t.lista) {
+                    // As letras só valem no quadro seguinte ao de `aplica`.
+                    if !std::mem::replace(&mut t.pronta, true) {
+                        tema::aplica(ui.ctx());
+                        return;
+                    }
+                    if let Some(acao) = t.conexoes.mostra(ui, &t.lista, t.conectando) {
                         t.conexoes.muda(&acao, &mut t.lista);
                         t.acoes.push(acao);
                     }
                 },
                 tela,
             );
+        h.run();
         h.run();
         h
     }
@@ -404,7 +470,7 @@ mod testes {
     #[test]
     fn cria_pasta_move_renomeia_e_apaga() {
         let mut h = abre(&[], vec![conexao(1, "PC", "")]);
-        clica(&mut h, "+ Nova pasta");
+        clica(&mut h, "Nova pasta");
         escreve(&mut h, "Trabalho");
         clica(&mut h, "Salvar");
         h.get_by_label_contains("Pasta vazia");
@@ -433,7 +499,7 @@ mod testes {
     fn nova_pasta_pelo_menu_mover_ja_leva_a_conexao() {
         let mut h = abre(&[], vec![conexao(1, "PC", "")]);
         clica(&mut h, "Mover");
-        clica(&mut h, "Nova pasta…");
+        clica(&mut h, "Criar outra pasta");
         escreve(&mut h, "Casa");
         h.key_press(egui::Key::Enter);
         h.run();
@@ -449,8 +515,7 @@ mod testes {
         h.run();
         assert_eq!(h.state().acoes, [Acao::Conectar(2)]);
         assert_eq!(h.state().lista.len(), 2);
-        h.get_all_by_label("×").next().unwrap().click();
-        h.run();
+        clica(&mut h, "Esquecer A");
         assert_eq!(h.state().acoes.last(), Some(&Acao::Esquecer(1)));
         assert_eq!(h.state().lista.len(), 1);
         assert_eq!(h.state().lista[0].codigo, 2);
@@ -459,13 +524,42 @@ mod testes {
 
     #[test]
     fn cartoes_quebram_a_linha_em_vez_de_sair_da_tela() {
-        let lista = (1..=9).map(|n| conexao(n, "PC", "")).collect();
-        let h = abre(&[], lista);
-        let botoes: Vec<_> = h.get_all_by_label("×").map(|b| b.rect()).collect();
-        assert_eq!(botoes.len(), 9);
-        assert!(botoes.iter().all(|r| r.right() <= 1200.0), "{botoes:?}");
-        let linhas: std::collections::BTreeSet<i32> =
-            botoes.iter().map(|r| r.top() as i32).collect();
-        assert_eq!(linhas.len(), 3, "{botoes:?}");
+        let longo = "Um nome bem comprido que não cabe inteiro no cartão";
+        for (largura, por_linha) in [(328.0, 1), (700.0, 2), (984.0, 3)] {
+            let lista = (1..=3).map(|n| conexao(n, longo, "")).collect();
+            let h = abre_com(largura, &[], lista);
+            let botoes: Vec<_> = h.get_all_by_label("Conectar").map(|b| b.rect()).collect();
+            assert_eq!(botoes.len(), 3);
+            assert!(botoes.iter().all(|r| r.right() <= largura), "{botoes:?}");
+            let na_primeira = |r: &&egui::Rect| r.top() == botoes[0].top();
+            let quantos = botoes.iter().filter(na_primeira).count();
+            assert_eq!(quantos, por_linha, "em {largura}: {botoes:?}");
+        }
+    }
+
+    #[test]
+    fn durante_uma_tentativa_nao_comeca_outra() {
+        let mut h = abre(&[], vec![conexao(1, "PC", "")]);
+        h.state_mut().conectando = true;
+        h.run();
+        clica(&mut h, "Conectar");
+        assert!(h.state().acoes.is_empty());
+        h.state_mut().conectando = false;
+        h.run();
+        clica(&mut h, "Conectar");
+        assert_eq!(h.state().acoes, [Acao::Conectar(1)]);
+    }
+
+    #[test]
+    fn pasta_recolhe_e_abre_pelo_teclado() {
+        let mut h = abre(&["Casa"], vec![conexao(1, "PC", "Casa")]);
+        h.get_by_label("Recolher Casa").focus();
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert!(h.query_by_label("Conectar").is_none());
+        h.key_press(egui::Key::Enter);
+        h.run();
+        h.get_by_label("Conectar");
     }
 }

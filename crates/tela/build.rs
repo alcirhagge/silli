@@ -8,7 +8,18 @@ fn main() {
     println!("cargo:rerun-if-changed=src/wasapi_audio.cpp");
     println!("cargo:rerun-if-changed=src/windows_service.cpp");
 
+    let icone = raiz.join("silli/icones/silli.ico");
+    println!("cargo:rerun-if-changed={}", icone.display());
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        winresource::WindowsResource::new()
+            .set_icon(icone.to_str().expect("caminho do ícone"))
+            .set("ProductName", "silli")
+            .set("FileDescription", "silli")
+            .set_language(0x0416)
+            .compile()
+            .expect("ícone do silli.exe");
+
         cc::Build::new()
             .file("src/ffmpeg_bridge.c")
             .include(ffmpeg_include)

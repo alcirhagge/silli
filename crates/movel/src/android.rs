@@ -101,6 +101,7 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_estado(
                 format!("{:.0}", e.atraso_ms),
                 e.perdidos.to_string(),
                 e.qualidade.map_or("-1".into(), |q| q.to_string()),
+                (e.motivo as u8).to_string(),
             ]
             .join("\u{1f}")
         }
