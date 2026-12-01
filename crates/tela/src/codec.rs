@@ -531,6 +531,69 @@ mod testes {
         assert!(nv12.iter().any(|&v| v != 0));
     }
 
+    /// Mede quanto cada qualidade gasta de verdade: imagem cheia de detalhes rolando sem parar.
+    /// Rodar com: cargo test --release -p silli mede_as_qualidades -- --ignored --nocapture
+    #[test]
+    #[ignore = "medição: usa o codificador de vídeo deste PC por uns 17 s"]
+    fn mede_as_qualidades() {
+        use std::time::{Duration, Instant};
+        let runtime = CodecRuntime::carrega().unwrap();
+        let (w, h) = (1920usize, 1080usize);
+        // Blocos e "letras" com alguma repetição, como uma página rolando.
+        let mut fonte = vec![0u8; w * h * 2 * 4];
+        let mut x = 1u32;
+        for (i, px) in fonte.chunks_exact_mut(4).enumerate() {
+            let (col, lin) = (i % w, i / w);
+            if col % 3 == 0 {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+            }
+            let letra = lin % 18 < 11 && (col / 200) % 3 != 0 && x % 3 == 0;
+            let fundo = 200 + ((lin / 120 + col / 320) % 4 * 15) as u8;
+            let v = if letra { 20 } else { fundo };
+            px.copy_from_slice(&[v, v, v.saturating_add(8), 255]);
+        }
+        // O reserva por software (openh264) não acompanha 1080p ao vivo: não entra na medição.
+        for nome in ["mf"] {
+            let mut medidas = Vec::new();
+            for n in &crate::qualidade::NIVEIS {
+                let Ok(mut enc) =
+                    Codificador::novo(&runtime, Codec::H264, nome, w, h, n.fps, n.mbps, 6, None)
+                else {
+                    eprintln!("{nome}: indisponível neste PC");
+                    break;
+                };
+                let (inicio, total) = (Instant::now(), n.fps * 4);
+                let (mut bytes, mut maior_chave) = (0usize, 0usize);
+                for q in 0..total {
+                    let pts = 10_000 + i64::from(q) * 10_000 / i64::from(n.fps);
+                    let chave = q % (n.fps * 2) == 0;
+                    let topo = (q as usize * 600 / n.fps as usize) % h * w * 4;
+                    let (b, _) = enc
+                        .codifica(&fonte[topo..topo + w * h * 4], pts, chave)
+                        .unwrap();
+                    bytes += b.len();
+                    if chave {
+                        maior_chave = maior_chave.max(b.len());
+                    }
+                    let alvo = Duration::from_secs_f64(f64::from(q + 1) / f64::from(n.fps));
+                    std::thread::sleep(alvo.saturating_sub(inicio.elapsed()));
+                }
+                let mbps = bytes as f64 * 8.0 / 4.0 / 1e6;
+                eprintln!(
+                    "{nome} {}: pedido {} Mbps a {} qps, saiu {mbps:.1} Mbps em {:.1} s, maior quadro-chave {} KB",
+                    n.nome, n.mbps, n.fps, inicio.elapsed().as_secs_f64(), maior_chave / 1000
+                );
+                medidas.push(mbps);
+            }
+            assert!(
+                medidas.windows(2).all(|m| m[1] < m[0]),
+                "{nome}: {medidas:?}"
+            );
+        }
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn media_foundation_usa_textura_dxgi_sem_volta_pela_cpu() {

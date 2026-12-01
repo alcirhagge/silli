@@ -2,7 +2,7 @@
 //! Serve aos testes e ao emulador Android. Nunca entra no APK.
 
 use crate::aperto::{self, Identidade};
-use crate::entrada::{le_entrada, pacote_ack, CanalRecebe, Ev, CMD_DESCONECTAR, CMD_MONITOR};
+use crate::entrada::{le_entrada, pacote_ack, CanalRecebe, Ev, CMD_DESCONECTAR, CMD_MONITOR, CMD_QUALIDADE};
 use crate::quadro::{embala, CabQuadro};
 use crate::rtp::Codec;
 use silli_ponto::{Msg, NAO_ENCONTRADO, OK};
@@ -30,6 +30,8 @@ pub struct Opcoes {
     pub chave_falsa: bool,
     /// Diz "aceito" e manda vídeo aberto, sem aperto de mão.
     pub sem_cifra: bool,
+    /// Build 18 ou anterior: ignora a troca de qualidade.
+    pub pc_antigo: bool,
     pub mostra: bool,
 }
 
@@ -47,6 +49,7 @@ impl Default for Opcoes {
                 .collect(),
             chave_falsa: false,
             sem_cifra: false,
+            pc_antigo: false,
             mostra: false,
         }
     }
@@ -300,6 +303,15 @@ fn atende(
                         cmd: CMD_MONITOR,
                         arg,
                     } => monitor = (arg as u8).min(1),
+                    Ev::Controle {
+                        cmd: CMD_QUALIDADE,
+                        arg,
+                    } if !op.pc_antigo => {
+                        // Mesma mensagem (tipo 13) do `servico.rs` do Windows.
+                        let mut msg = vec![b'S', b'I', 1, 13];
+                        msg.extend_from_slice(crate::qualidade::confirmacao(arg).as_bytes());
+                        em.envia_cru(&msg);
+                    }
                     Ev::Controle {
                         cmd: CMD_DESCONECTAR,
                         ..

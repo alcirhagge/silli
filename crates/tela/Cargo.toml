@@ -11,6 +11,7 @@ silli-ponto = { path = "../ponto" }
 socket2 = "0.5"
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow"] }
 openh264 = { version = "0.9.9", default-features = false, features = ["source"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png"] }
 libloading = "0.9"
 opus2 = { version = "0.4", features = ["bundled"] }
 raw-window-handle = "0.6"
@@ -20,6 +21,10 @@ getrandom = "0.4"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
 hkdf = "0.13"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", default-features = false }
+winit = { version = "0.30", default-features = false }
 
 [build-dependencies]
 cc = "1.2"

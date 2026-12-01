@@ -58,6 +58,8 @@ pub struct Estado {
     /// Mensagem avulsa do PC (chat, Ctrl+Alt+Del…); `recado_n` muda a cada uma.
     pub recado: String,
     pub recado_n: u32,
+    /// Última qualidade que o PC confirmou (None = nenhuma; PC antigo nunca confirma).
+    pub qualidade: Option<u8>,
     pub qps: u32,
     pub mbps: f64,
     pub atraso_ms: f64,
@@ -468,7 +470,9 @@ fn roda(
                             continue;
                         }
                         if let Some(m) = le_mensagem(&b) {
-                            if !m.starts_with("VIDEO:") && !m.starts_with("ENTRADA:") {
+                            if let Some(n) = crate::qualidade::le_confirmacao(m) {
+                                trava(&c.estado).qualidade = n;
+                            } else if !m.starts_with("VIDEO:") && !m.starts_with("ENTRADA:") {
                                 c.recado(m);
                             }
                             continue;
@@ -611,7 +615,7 @@ fn le_chat(p: &[u8]) -> Option<(u32, &str)> {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use crate::entrada::CMD_MONITOR;
+    use crate::entrada::{CMD_MONITOR, CMD_QUALIDADE};
     use crate::rtp::Codec;
     use crate::simulador::{Opcoes, Simulador};
 
@@ -699,6 +703,31 @@ mod testes {
             sim.nome_de_quem_entrou().as_deref(),
             Some("Celular de teste")
         );
+    }
+
+    #[test]
+    fn pc_confirma_a_qualidade_sem_virar_recado() {
+        let sim = Simulador::sobe(Opcoes::default());
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        assert!(m.quadro(Duration::from_secs(10)).unwrap().is_some());
+        let t = Instant::now();
+        while m.estado().fase != Fase::Conectado {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(m.estado().qualidade, None);
+        for n in [3, 1] {
+            m.entrada(Ev::Controle {
+                cmd: CMD_QUALIDADE,
+                arg: n,
+            });
+            let t = Instant::now();
+            while m.estado().qualidade != Some(n as u8) {
+                assert!(t.elapsed() < Duration::from_secs(5), "{:?}", m.estado());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        assert_eq!(m.estado().recado_n, 0, "{}", m.estado().recado);
     }
 
     #[test]

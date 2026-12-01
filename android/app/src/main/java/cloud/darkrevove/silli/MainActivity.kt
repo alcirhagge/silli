@@ -2,6 +2,7 @@ package cloud.darkrevove.silli
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -234,11 +235,21 @@ class MainActivity : Activity() {
             abre(numero.toInt(), cm)
             return
         }
+        val q = getSharedPreferences("opcoes", Context.MODE_PRIVATE)
+            .getInt(Nativo.chaveQualidade(true), 0)
+            .coerceIn(Nativo.QUALIDADES.indices)
+        val maximo = "até uns ${Nativo.MB_POR_MINUTO[0]} MB por minuto"
         AlertDialog.Builder(this)
             .setTitle("Rede com limite de dados")
             .setMessage(
-                "O vídeo do PC pode gastar até uns 150 MB por minuto. " +
-                    "No Wi-Fi é mais rápido e não usa seu pacote de dados.",
+                if (q == 0) {
+                    "O vídeo do PC pode gastar $maximo. " +
+                        "Para gastar menos, toque em Qualidade depois de conectar."
+                } else {
+                    "Na qualidade ${Nativo.QUALIDADES[q]}, o vídeo pode gastar até uns " +
+                        "${Nativo.MB_POR_MINUTO[q]} MB por minuto. " +
+                        "Se o PC ainda não tiver o Build 19, pode gastar $maximo."
+                },
             )
             .setPositiveButton("Conectar assim mesmo") { _, _ -> abre(numero.toInt(), cm) }
             .setNegativeButton("Cancelar", null)

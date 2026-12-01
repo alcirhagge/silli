@@ -18,6 +18,10 @@ pelo caminho interno, sem depender da internet nem de servidor de terceiro no me
 - **Caminho reserva** (`crates/ponto/src/retransmissor.rs`) — se a conexão direta não abrir em 2 s
   (NAT de operadora, VPN…), o ponto de encontro repassa os pacotes, já cifrados de ponta a ponta.
   Ele não tem as chaves da sessão. Liga com `--publico <IPv4 do servidor>`.
+- **Qualidade da imagem** (`crates/tela/src/qualidade.rs`) — quem acessa escolhe (Máxima, Alta, Média
+  ou Econômica) e o PC confirma. Versões antigas ignoram o pedido e continuam na Máxima.
+- **Prévia das conexões** (`crates/tela/src/papel.rs`) — miniatura do papel de parede do outro PC,
+  nunca um print. Quem abre a imagem é a janela, no usuário; o serviço só repassa os pacotes.
 - **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
   ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
 

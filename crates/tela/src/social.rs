@@ -180,6 +180,7 @@ pub fn le(p: &[u8]) -> Option<Pacote> {
 
 pub fn eh_extensao(p: &[u8]) -> bool {
     crate::transferencia::le(p).is_some()
+        || crate::papel::le(p).is_some()
         || matches!(
             le(p),
             Some(

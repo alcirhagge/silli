@@ -42,6 +42,8 @@ pub const CMD_AUDIO: u8 = 3;
 pub const CMD_CTRL_ALT_DEL: u8 = 4;
 /// Solicita o estado da entrega de mouse e teclado ao anfitrião.
 pub const CMD_DIAGNOSTICO_ENTRADA: u8 = 5;
+/// Qualidade da imagem (arg = posição em `qualidade::NIVEIS`). O PC confirma por mensagem.
+pub const CMD_QUALIDADE: u8 = 6;
 
 const LIMITE_PENDENTES: usize = 4096;
 const RESERVA_CONTROLES: usize = 128;

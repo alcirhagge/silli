@@ -1,5 +1,6 @@
 //! PC simulado para o emulador Android (que enxerga este computador como 10.0.2.2).
-//! Uso: pc_simulado <video.h264 com AUD> <largura> <altura> [porta do ponto]
+//! Uso: pc_simulado <video.h264 com AUD> <largura> <altura> [porta do ponto] [antigo]
+//! "antigo" = como o Build 18, que não troca a qualidade.
 //! Código 123 456 789, senha "teste-silli". Mostra na saída os toques e teclas recebidos.
 use silli_movel::simulador::{Opcoes, Simulador, Video};
 
@@ -43,6 +44,7 @@ fn main() {
         largura: a[1].parse().expect("largura"),
         altura: a[2].parse().expect("altura"),
         video,
+        pc_antigo: a.get(4).is_some_and(|x| x == "antigo"),
         mostra: true,
         ..Opcoes::default()
     });

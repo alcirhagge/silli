@@ -22,6 +22,7 @@ mod audio;
 mod captura_dxgi;
 mod clipboard;
 mod codec;
+mod conexoes;
 mod config;
 mod dialog;
 mod entrada;
@@ -31,7 +32,9 @@ mod lan;
 mod latencia;
 mod libav;
 mod nv12_gl;
+mod papel;
 mod quadro;
+mod qualidade;
 mod recentes;
 mod registro;
 mod rtp;
@@ -48,7 +51,7 @@ use config::Config;
 use eframe::egui;
 use entrada::{
     le_ack, CanalEnvio, Ev, CMD_AUDIO, CMD_CTRL_ALT_DEL, CMD_DESCONECTAR, CMD_DIAGNOSTICO_ENTRADA,
-    CMD_MONITOR,
+    CMD_MONITOR, CMD_QUALIDADE,
 };
 use quadro::{desembala, CabQuadro};
 use rtp::Codec;
@@ -67,7 +70,7 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "Silli 0.1.0 - Build 18";
+const TITULO_APP: &str = "Silli 0.1.0 - Build 19";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -263,6 +266,7 @@ fn app() -> io::Result<()> {
     let cfg = Config::carrega_ou_cria()?;
     let estado: Arc<Mutex<EstadoAnfitriao>> = Arc::default();
     let (cfg2, estado2) = (cfg.clone(), estado.clone());
+    papel::vigia(estado.clone());
     if com_servico {
         servico::espelha(estado2);
     } else {
@@ -392,6 +396,26 @@ struct Painel {
     telemetria_host: String,
     telemetria_entrada: String,
     video: String,
+    /// Código do PC da sessão (None nos modos de teste, sem código).
+    codigo: Option<u32>,
+    /// Qualidade escolhida e a última que o PC confirmou (None = ainda não confirmou nenhuma).
+    qualidade: u8,
+    qualidade_confirmada: Option<u8>,
+    qualidade_pedida: Option<Instant>,
+}
+
+impl Painel {
+    /// Começo da sessão: nada confirmado ainda.
+    fn pede_qualidade(&mut self, codigo: Option<u32>, n: u8) {
+        self.codigo = codigo;
+        self.qualidade_confirmada = None;
+        self.troca_qualidade(n);
+    }
+
+    fn troca_qualidade(&mut self, n: u8) {
+        self.qualidade = n;
+        self.qualidade_pedida = Some(Instant::now());
+    }
 }
 
 #[derive(Default)]
@@ -416,9 +440,37 @@ struct Compartilhado {
     chat: Mutex<VecDeque<social::LinhaChat>>,
     transferencias: Mutex<transferencia::Gerenciador>,
     clipboard_packets: Mutex<VecDeque<Vec<u8>>>,
+    /// PCs com prévia nova no disco, para a janela recarregar.
+    previas_novas: Mutex<Vec<u32>>,
 }
 
 impl Compartilhado {
+    /// Guarda a prévia recebida, só se a conexão estiver salva e a imagem abrir.
+    fn salva_previa(self: &Arc<Self>, codigo: u32, jpeg: Vec<u8>) {
+        let c = self.clone();
+        std::thread::spawn(move || {
+            let salva = c
+                .recentes
+                .lock()
+                .is_ok_and(|l| l.iter().any(|r| r.codigo == codigo));
+            if salva
+                && papel::abre(&jpeg).is_some()
+                && recentes::grava(&recentes::previa(codigo), &jpeg).is_ok()
+            {
+                c.previas_novas.lock().unwrap().push(codigo);
+                c.redesenha();
+            }
+        });
+    }
+
+    /// Qualidade lembrada para este PC.
+    fn qualidade_salva(&self, codigo: u32) -> u8 {
+        let l = self.recentes.lock().unwrap();
+        l.iter()
+            .find(|r| r.codigo == codigo)
+            .map_or(0, |r| r.qualidade)
+    }
+
     fn limpa_video(&self) {
         if let Ok(mut f) = self.video.lock() {
             f.width = 0;
@@ -659,6 +711,9 @@ fn thread_rede(
     let (mut perdidos, mut eventos) = (0u32, 0u32);
     let mut pendente: Option<Pendente> = None;
     let mut pediu_diagnostico_entrada = false;
+    let mut previa = papel::Recebe::default();
+    // Quantas vezes ainda pede a prévia nesta sessão, e quando.
+    let mut pede_previa = (0u8, Instant::now());
     let mut ultima_busca: Option<Instant> = None;
     let c_audio = c.clone();
     let som = audio::Playback::new(move |error| {
@@ -960,6 +1015,8 @@ fn thread_rede(
                     let _ = tx_dec.send(ParaDecodificar::Reinicia);
                     canal = CanalEnvio::default();
                     pediu_diagnostico_entrada = false;
+                    previa = papel::Recebe::default();
+                    pede_previa.0 = 0;
                     chat_pendente.clear();
                     chat_vistos.clear();
                     chat_id = u32::from_le_bytes(config::aleatorio::<4>());
@@ -1008,6 +1065,26 @@ fn thread_rede(
                             c.redesenha();
                             continue;
                         }
+                        if let Some(p) = papel::le(&b) {
+                            let papel::Pacote::Parte {
+                                id,
+                                indice,
+                                total,
+                                dados,
+                            } = p
+                            else {
+                                continue;
+                            };
+                            // Só a prévia que pedimos, e só uma por sessão.
+                            if pede_previa.0 > 0 {
+                                let jpeg = previa.parte(id, indice, total, dados);
+                                if let (Some(jpeg), Some(p)) = (jpeg, &pendente) {
+                                    c.salva_previa(p.codigo, jpeg);
+                                    pede_previa.0 = 0;
+                                }
+                            }
+                            continue;
+                        }
                         if social::eh_clipboard(&b) {
                             let mut fila = c.clipboard_packets.lock().unwrap();
                             if fila.len() < 64 {
@@ -1045,6 +1122,9 @@ fn thread_rede(
                                 c.redesenha();
                             } else if let Some(status) = message.strip_prefix("ENTRADA:") {
                                 c.painel.lock().unwrap().telemetria_entrada = status.to_owned();
+                                c.redesenha();
+                            } else if let Some(n) = qualidade::le_confirmacao(message) {
+                                c.painel.lock().unwrap().qualidade_confirmada = n;
                                 c.redesenha();
                             } else {
                                 c.aviso(message);
@@ -1174,6 +1254,20 @@ fn thread_rede(
                 arg: 0,
             });
             pediu_diagnostico_entrada = true;
+            let codigo = pendente.as_ref().map(|p| p.codigo);
+            let n = codigo.map_or(0, |codigo| c.qualidade_salva(codigo));
+            // Pede sempre, até a padrão: a confirmação mostra se o PC sabe trocar.
+            canal.empurra(Ev::Controle {
+                cmd: CMD_QUALIDADE,
+                arg: n.into(),
+            });
+            c.painel.lock().unwrap().pede_qualidade(codigo, n);
+            pede_previa = (5, Instant::now() + Duration::from_secs(1));
+        }
+        if rx.cifrado() && pede_previa.0 > 1 && Instant::now() >= pede_previa.1 {
+            // O último "1" só mantém a porta aberta para a resposta do último pedido.
+            pede_previa = (pede_previa.0 - 1, Instant::now() + Duration::from_secs(4));
+            rx.envia_ao_par(&papel::pede());
         }
         while let Ok(e) = rx_ev.try_recv() {
             if rx.sessao.is_some() {
@@ -1390,9 +1484,7 @@ struct AppSilli {
     nova_senha_acesso: String,
     mostrar_senha_atual: bool,
     aviso_opcoes: String,
-    editar_recente: Option<u32>,
-    apelido_edicao: String,
-    pasta_edicao: String,
+    conexoes: conexoes::Conexoes,
     nv12: nv12_gl::Renderer,
     origem: (usize, usize),
     rect_imagem: Option<egui::Rect>,
@@ -1443,6 +1535,7 @@ impl AppSilli {
         fecha_minimiza: bool,
         cfg: Config,
     ) -> Self {
+        let conexoes = conexoes::Conexoes::nova(&c.recentes.lock().unwrap());
         let (atualizacao_tx, atualizacao_rx) = mpsc::channel();
         let tx_verifica = atualizacao_tx.clone();
         std::thread::spawn(move || {
@@ -1487,9 +1580,7 @@ impl AppSilli {
             nova_senha_acesso: String::new(),
             mostrar_senha_atual: false,
             aviso_opcoes: String::new(),
-            editar_recente: None,
-            apelido_edicao: String::new(),
-            pasta_edicao: String::new(),
+            conexoes,
             nv12: nv12_gl::Renderer::default(),
             origem: (0, 0),
             rect_imagem: None,
@@ -1849,6 +1940,10 @@ impl AppSilli {
 
         let mut clipboard_ack = Vec::new();
         for packet in entrada {
+            if host && papel::le(&packet) == Some(papel::Pacote::Pede) {
+                self.estado.lock().unwrap().pede_papel = true;
+                continue;
+            }
             match social::le(&packet) {
                 Some(social::Pacote::ClipboardConfiguracao { habilitada }) => {
                     self.clipboard_peer_sync = habilitada;
@@ -2176,6 +2271,7 @@ impl AppSilli {
                         }
                     }).response.on_hover_text("Ctrl+Alt+M · Próximo monitor");
                 }
+                self.menu_qualidade(ui);
                 ui.separator();
                 if ui.selectable_label(self.audio_cfg.ouvir, if self.audio_cfg.ouvir { "Áudio ligado" } else { "Ouvir áudio" })
                     .on_hover_text("O áudio começa desligado por privacidade.").clicked()
@@ -2216,6 +2312,58 @@ impl AppSilli {
         let aviso = self.c.painel.lock().unwrap().aviso.clone();
         if !aviso.is_empty() {
             ui.label(aviso);
+        }
+    }
+
+    fn menu_qualidade(&mut self, ui: &mut egui::Ui) {
+        let (codigo, atual, confirmada, esperou) = {
+            let p = self.c.painel.lock().unwrap();
+            let esperou = p
+                .qualidade_pedida
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
+            (p.codigo, p.qualidade, p.qualidade_confirmada, esperou)
+        };
+        let nome = qualidade::nivel(atual.into()).map_or("", |n| n.nome);
+        let rotulo = match confirmada {
+            Some(n) if n == atual => format!("Qualidade: {nome}"),
+            _ if esperou => "Qualidade".into(),
+            _ => format!("Qualidade: {nome}…"),
+        };
+        let mut escolhida = None;
+        ui.menu_button(rotulo, |ui| {
+            if esperou && confirmada.is_none() {
+                ui.label("Para trocar a qualidade, atualize o outro PC para o Build 19.");
+                return;
+            }
+            for (i, n) in qualidade::NIVEIS.iter().enumerate() {
+                let texto = format!(
+                    "{} · {} Mbps · {} quadros/s · até uns {} MB/min",
+                    n.nome,
+                    n.mbps,
+                    n.fps,
+                    n.mb_por_minuto()
+                );
+                if ui.selectable_label(i == atual as usize, texto).clicked() {
+                    escolhida = Some(i as u8);
+                    ui.close();
+                }
+            }
+            let dica = "Se travar ou gastar muita internet, escolha uma menor. Fica salva neste PC.";
+            ui.label(egui::RichText::new(dica).small().weak());
+        });
+        let Some(n) = escolhida.filter(|&n| n != atual || confirmada != Some(n)) else {
+            return;
+        };
+        self.manda(Ev::Controle {
+            cmd: CMD_QUALIDADE,
+            arg: n.into(),
+        });
+        // A confirmação anterior mostra que este PC sabe trocar: continua valendo.
+        self.c.painel.lock().unwrap().troca_qualidade(n);
+        let mut lista = self.c.recentes.lock().unwrap();
+        if let Some(r) = lista.iter_mut().find(|r| Some(r.codigo) == codigo) {
+            r.qualidade = n;
+            let _ = recentes::salva(&lista);
         }
     }
 
@@ -2274,6 +2422,7 @@ impl AppSilli {
         let mut senha_a_salvar: Option<String> = None;
         let mut clipboard_sync = self.clipboard_sync;
         egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
                 ui.heading(egui::RichText::new("Silli").size(32.0));
@@ -2371,73 +2520,35 @@ impl AppSilli {
                 });
             });
 
-            // ---- conexões recentes
+            // ---- conexões salvas
+            for codigo in std::mem::take(&mut *self.c.previas_novas.lock().unwrap()) {
+                self.conexoes.renova_previa(codigo);
+            }
             let lista = self.c.recentes.lock().map(|l| l.clone()).unwrap_or_default();
             if !lista.is_empty() {
                 ui.add_space(16.0);
-                let mut conectar: Option<recentes::Recente> = None;
-                let mut esquecer: Option<u32> = None;
-                let mut salvar_organizacao: Option<(u32, String, String)> = None;
-                ui.group(|ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(egui::RichText::new("CONEXÕES SALVAS").small().weak());
-                    ui.add_space(4.0);
-                    let mut organizadas = lista.clone();
-                    organizadas.sort_by(|a, b| a.pasta.to_lowercase().cmp(&b.pasta.to_lowercase()).then_with(|| b.quando.cmp(&a.quando)));
-                    let mut grupo = None::<String>;
-                    for r in &organizadas {
-                        let nome_grupo = if r.pasta.trim().is_empty() { "Sem pasta" } else { r.pasta.as_str() };
-                        if grupo.as_deref() != Some(nome_grupo) {
-                            grupo = Some(nome_grupo.to_string());
-                            ui.add_space(4.0);
-                            ui.label(egui::RichText::new(nome_grupo).strong());
-                        }
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(if r.apelido.is_empty() { &r.nome } else { &r.apelido }).strong());
-                            ui.label(egui::RichText::new(format!("{} · {}", formata_codigo(r.codigo), recentes::ha_quanto(r.quando))).weak().monospace());
-                            ui.label(if r.senha.is_some() { "senha salva" } else { "pede aceite" });
-                            if ui.small_button("Conectar").clicked() { conectar = Some(r.clone()); }
-                            if ui.small_button("Editar").clicked() {
-                                self.editar_recente = Some(r.codigo);
-                                self.apelido_edicao = r.apelido.clone();
-                                self.pasta_edicao = r.pasta.clone();
-                            }
-                            if ui.small_button("×").on_hover_text("Esquecer conexão e senha salva").clicked() { esquecer = Some(r.codigo); }
-                        });
-                        if self.editar_recente == Some(r.codigo) {
-                            ui.horizontal(|ui| {
-                                ui.label("Nome");
-                                ui.add(egui::TextEdit::singleline(&mut self.apelido_edicao).hint_text(&r.nome).desired_width(180.0));
-                                ui.label("Pasta");
-                                ui.add(egui::TextEdit::singleline(&mut self.pasta_edicao).hint_text("Sem pasta").desired_width(140.0));
-                                if ui.small_button("Salvar").clicked() {
-                                    salvar_organizacao = Some((r.codigo, self.apelido_edicao.clone(), self.pasta_edicao.clone()));
-                                }
-                                if ui.small_button("Cancelar").clicked() { self.editar_recente = None; }
-                            });
+                let acao = ui
+                    .group(|ui| {
+                        ui.set_width(ui.available_width());
+                        self.conexoes.mostra(ui, &lista)
+                    })
+                    .inner;
+                match acao {
+                    Some(conexoes::Acao::Conectar(codigo)) => {
+                        if let Some(r) = lista.into_iter().find(|r| r.codigo == codigo) {
+                            self.campo_codigo = formata_codigo(r.codigo);
+                            self.campo_senha.clear();
+                            let lembrar = r.senha.is_some();
+                            let _ = self.tx_cmd.send(Cmd::Conectar { codigo: r.codigo, senha: r.senha.unwrap_or_default(), lembrar });
                         }
                     }
-                });
-                if let Some(r) = conectar {
-                    self.campo_codigo = formata_codigo(r.codigo);
-                    self.campo_senha.clear();
-                    let lembrar = r.senha.is_some();
-                    let _ = self.tx_cmd.send(Cmd::Conectar { codigo: r.codigo, senha: r.senha.unwrap_or_default(), lembrar });
-                }
-                if let Some(codigo) = esquecer {
-                    if let Ok(mut l) = self.c.recentes.lock() {
-                        recentes::esquece(&mut l, codigo);
-                    }
-                }
-                if let Some((codigo, apelido, pasta)) = salvar_organizacao {
-                    if let Ok(mut l) = self.c.recentes.lock() {
-                        if let Some(r) = l.iter_mut().find(|r| r.codigo == codigo) {
-                            r.apelido = apelido.chars().filter(|c| !c.is_control()).take(80).collect();
-                            r.pasta = pasta.chars().filter(|c| !c.is_control()).take(80).collect();
-                            let _ = recentes::salva(&l);
+                    Some(acao) => {
+                        let r = self.conexoes.aplica(&acao, &mut self.c.recentes.lock().unwrap());
+                        if let Err(e) = r {
+                            self.c.aviso(format!("não consegui salvar as conexões: {e}"));
                         }
                     }
-                    self.editar_recente = None;
+                    None => {}
                 }
             }
             ui.add_space(20.0);
@@ -2454,6 +2565,7 @@ impl AppSilli {
                         else {self.sair = true;ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);}
                     }
                 }
+            });
             });
         });
         if clipboard_sync != self.clipboard_sync {
@@ -2739,5 +2851,132 @@ impl Drop for AppSilli {
         }
         win::captura(false);
         win::solta_tudo();
+    }
+}
+
+#[cfg(test)]
+mod testes_tela {
+    use super::*;
+
+    /// Tira fotos da tela inicial e da barra da sessão com dados inventados. A janela fica fora dos
+    /// monitores e sem foco; `APPDATA` aponta para a pasta das fotos, então nada real é lido ou mudado:
+    /// $env:SILLI_TESTE_FOTOS='pasta'; cargo test -p silli fotos_da_tela -- --ignored
+    #[test]
+    #[ignore = "abre uma janela (fora dos monitores)"]
+    fn fotos_da_tela() {
+        use winit_any_thread::sem_exigir_thread_principal;
+        let pasta = std::path::PathBuf::from(std::env::var_os("SILLI_TESTE_FOTOS").expect("pasta"));
+        std::env::set_var("APPDATA", &pasta);
+        let exemplos = [
+            (606_330_449, "FATRA$ @ FATRA", "PC de casa", "Casa", true),
+            (928_314_641, "alcir @ FATRA", "", "", false),
+            (599_702_925, "NBDEVMN02$ @ NBDEVMN02", "", "Trabalho", true),
+            (111_222_333, "SERVIDOR", "Um nome bem comprido que não cabe inteiro no cartão", "Trabalho", false),
+        ];
+        let lista = exemplos.map(|(codigo, nome, apelido, pasta, senha)| recentes::Recente {
+            codigo,
+            nome: nome.into(),
+            apelido: apelido.into(),
+            pasta: pasta.into(),
+            qualidade: 0,
+            quando: 1_796_000_000,
+            senha: senha.then(|| "inventada".into()),
+        });
+        if let Some(jpeg) = papel::em_uso().and_then(|p| papel::miniatura(&p)) {
+            recentes::grava(&recentes::previa(599_702_925), &jpeg).unwrap();
+            recentes::grava(&recentes::previa(606_330_449), &jpeg).unwrap();
+        }
+        recentes::salva_pastas(&["Clientes".into()]).unwrap();
+
+        struct Fotografo {
+            app: AppSilli,
+            pasta: std::path::PathBuf,
+            quadro: u32,
+            _canais: (mpsc::Receiver<Ev>, mpsc::Receiver<Cmd>),
+        }
+        impl eframe::App for Fotografo {
+            fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+                let ctx = ui.ctx().clone();
+                let fotografa = |nome: &str| {
+                    let arquivo = self.pasta.join(nome);
+                    ctx.request_screenshot(move |foto| {
+                        let bytes = foto.pixels.iter().flat_map(|p| p.to_array()).collect();
+                        image::RgbaImage::from_raw(foto.size[0] as u32, foto.size[1] as u32, bytes)
+                            .unwrap()
+                            .save(arquivo)
+                            .unwrap();
+                    });
+                };
+                self.quadro += 1;
+                match self.quadro {
+                    20 => fotografa("inicial.png"),
+                    60 => fotografa("sessao.png"),
+                    40 => {
+                        let mut p = self.app.c.painel.lock().unwrap();
+                        p.par = Some("187.77.224.189:47900".parse().unwrap());
+                        p.autenticada = true;
+                        p.monitores = 2;
+                        p.status = "D3D11VA · 60 qps · 4.6 Mbps".into();
+                        p.pede_qualidade(Some(606_330_449), 2);
+                        p.qualidade_confirmada = Some(2);
+                    }
+                    80 => {
+                        self.app.c.painel.lock().unwrap().par = None;
+                        self.app.sair = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    _ => {}
+                }
+                self.app.ui(ui, frame);
+                ctx.request_repaint_after(Duration::from_millis(30));
+            }
+        }
+
+        let mut opcoes = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_inner_size([1280.0, 1150.0])
+                .with_position([-9000.0, -9000.0])
+                .with_active(false)
+                .with_taskbar(false),
+            ..Default::default()
+        };
+        sem_exigir_thread_principal(&mut opcoes);
+        eframe::run_native(
+            "Silli (fotos de teste)",
+            opcoes,
+            Box::new(move |cc| {
+                let c: Arc<Compartilhado> = Arc::default();
+                let _ = c.ctx.set(cc.egui_ctx.clone());
+                *c.recentes.lock().unwrap() = lista.to_vec();
+                let ((tx_ev, rx_ev), (tx_cmd, rx_cmd)) = (mpsc::channel(), mpsc::channel());
+                let cfg = Config {
+                    codigo: 123_456_789,
+                    dono: [0; 16],
+                    senha: String::new(),
+                    identidade: [1; 32],
+                    pontos: vec![],
+                };
+                let app = AppSilli::new(c, tx_ev, tx_cmd, Arc::default(), true, cfg);
+                Ok(Box::new(Fotografo {
+                    app,
+                    pasta,
+                    quadro: 0,
+                    _canais: (rx_ev, rx_cmd),
+                }))
+            }),
+        )
+        .unwrap();
+    }
+
+    mod winit_any_thread {
+        /// Os testes rodam fora da thread principal.
+        pub fn sem_exigir_thread_principal(opcoes: &mut eframe::NativeOptions) {
+            use eframe::EventLoopBuilderHook;
+            use winit::platform::windows::EventLoopBuilderExtWindows;
+            let gancho: EventLoopBuilderHook = Box::new(|b| {
+                b.with_any_thread(true);
+            });
+            opcoes.event_loop_builder = Some(gancho);
+        }
     }
 }

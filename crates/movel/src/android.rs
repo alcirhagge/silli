@@ -1,7 +1,7 @@
 //! Ponte JNI. Só existe uma sessão por vez; cada uma tem um número, e chamada com número antigo
 //! (ex.: tela que está fechando) não mexe na sessão nova.
 
-use crate::entrada::{Ev, CMD_CTRL_ALT_DEL, CMD_MONITOR};
+use crate::entrada::{Ev, CMD_CTRL_ALT_DEL, CMD_MONITOR, CMD_QUALIDADE};
 use crate::motor::{Motor, Pedido};
 use crate::redes::SubRedes;
 use jni::objects::{JByteBuffer, JClass, JIntArray, JString};
@@ -100,6 +100,7 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_estado(
                 format!("{:.1}", e.mbps),
                 format!("{:.0}", e.atraso_ms),
                 e.perdidos.to_string(),
+                e.qualidade.map_or("-1".into(), |q| q.to_string()),
             ]
             .join("\u{1f}")
         }
@@ -154,7 +155,7 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_quadro(
 }
 
 /// Tipos: 1 mover(x,y) · 2 botão(n,desce) · 3 roda(dy,dx) · 4 tecla(scan|0x100 estendida,desce)
-/// · 5 texto(utf16,desce) · 6 monitor(n) · 7 Ctrl+Alt+Del.
+/// · 5 texto(utf16,desce) · 6 monitor(n) · 7 Ctrl+Alt+Del · 8 qualidade(n).
 #[no_mangle]
 pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_evento(
     _e: JNIEnv,
@@ -189,6 +190,10 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_evento(
         7 => Ev::Controle {
             cmd: CMD_CTRL_ALT_DEL,
             arg: 0,
+        },
+        8 => Ev::Controle {
+            cmd: CMD_QUALIDADE,
+            arg: u(a),
         },
         _ => return,
     };

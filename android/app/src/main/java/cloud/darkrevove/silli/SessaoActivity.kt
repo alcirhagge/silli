@@ -3,11 +3,13 @@ package cloud.darkrevove.silli
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
+import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
@@ -29,6 +31,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private var recadoVisto = "0"
     private var monitor = 0
     private var monitores = 1
+    private var qualidade = 0
+    private var confirmada = -1
+    private var pediuQualidade = 0L
     private var decodificador: Decodificador? = null
     private var wifi: WifiManager.WifiLock? = null
 
@@ -40,6 +45,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var medidas: TextView
     private lateinit var botaoMonitor: TextView
     private lateinit var botaoModo: TextView
+    private lateinit var botaoQualidade: TextView
     private val botoesMod = HashMap<Int, TextView>()
 
     private val prefs by lazy { getSharedPreferences("opcoes", Context.MODE_PRIVATE) }
@@ -56,7 +62,57 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 Toast.makeText(this@SessaoActivity, e.recado, Toast.LENGTH_LONG).show()
             }
             medidas.text = "${e.nomePc} · ${e.medidas}"
+            if (e.fase == Nativo.CONECTADO && pediuQualidade == 0L) pedeQualidade()
+            if (e.qualidade != confirmada) {
+                confirmada = e.qualidade
+                mostraQualidade()
+            }
             relogio.postDelayed(this, 250)
+        }
+    }
+
+    /** Uma escolha para redes com limite de dados (4G/5G) e outra para as demais (Wi-Fi). */
+    private fun chaveQualidade(): String {
+        val rede = getSystemService(ConnectivityManager::class.java)
+        return Nativo.chaveQualidade(rede.isActiveNetworkMetered)
+    }
+
+    /** Pede sempre, até a padrão: a confirmação mostra se o PC sabe trocar. */
+    private fun pedeQualidade() {
+        pediuQualidade = SystemClock.elapsedRealtime()
+        evento(Nativo.QUALIDADE, qualidade, 0)
+    }
+
+    private fun mostraQualidade() {
+        val nome = Nativo.QUALIDADES[qualidade]
+        botaoQualidade.text = if (confirmada == qualidade) "Qualidade: $nome" else "Qualidade"
+    }
+
+    private fun escolheQualidade(ancora: View) {
+        val esperou = SystemClock.elapsedRealtime() - pediuQualidade > 4000
+        if (confirmada < 0) {
+            val aviso = if (pediuQualidade > 0 && esperou) {
+                "Para trocar a qualidade, atualize o PC para o Build 19."
+            } else {
+                "Esperando a resposta do PC…"
+            }
+            Toast.makeText(this, aviso, Toast.LENGTH_LONG).show()
+            return
+        }
+        PopupMenu(this, ancora).apply {
+            Nativo.QUALIDADES.forEachIndexed { i, nome ->
+                menu.add(0, i, i, "$nome · até uns ${Nativo.MB_POR_MINUTO[i]} MB/min")
+                    .isChecked = i == qualidade
+            }
+            menu.setGroupCheckable(0, true, true)
+            setOnMenuItemClickListener {
+                qualidade = it.itemId
+                prefs.edit().putInt(chaveQualidade(), qualidade).apply()
+                pedeQualidade()
+                mostraQualidade()
+                true
+            }
+            show()
         }
     }
 
@@ -126,11 +182,15 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             mostraModo()
         }
         mostraModo()
+        qualidade = prefs.getInt(chaveQualidade(), 0).coerceIn(Nativo.QUALIDADES.indices)
+        botaoQualidade = Visual.botao(this, "") { escolheQualidade(it) }
+        mostraQualidade()
         val acoes = linha(
             Visual.botao(this, "Teclado") { alternaTeclado() },
             botaoModo,
             Visual.botao(this, "Botão direito") { tela.cliqueDireito() },
             botaoMonitor,
+            botaoQualidade,
             Visual.botao(this, "Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
             Visual.botao(this, "Medidas") {
                 medidas.visibility =

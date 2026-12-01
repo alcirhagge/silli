@@ -13,6 +13,9 @@ pub mod entrada;
 #[path = "../../tela/src/quadro.rs"]
 pub mod quadro;
 #[allow(dead_code)]
+#[path = "../../tela/src/qualidade.rs"]
+pub mod qualidade;
+#[allow(dead_code)]
 #[path = "../../tela/src/rtp.rs"]
 pub mod rtp;
 

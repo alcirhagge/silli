@@ -5,7 +5,7 @@ use crate::aperto::{self, Identidade};
 use crate::config::Config;
 use crate::entrada::{
     le_entrada, pacote_ack, CanalRecebe, Ev, CMD_AUDIO, CMD_CTRL_ALT_DEL, CMD_DESCONECTAR,
-    CMD_DIAGNOSTICO_ENTRADA, CMD_MONITOR,
+    CMD_DIAGNOSTICO_ENTRADA, CMD_MONITOR, CMD_QUALIDADE,
 };
 use crate::registro;
 
@@ -79,7 +79,9 @@ fn injetor_para(monitor: u32) -> Option<win::Injetor> {
 }
 
 pub fn config_emissor(mbps: f64) -> ConfigEmissor {
-    // A taxa do codificador é fixa nesta versão: o ritmo nunca pode ficar abaixo dela.
+    // O ritmo nunca pode ficar abaixo da taxa do codificador. Nas qualidades baixas ele também não
+    // desce demais: um quadro-chave tem uns 180 KB e travaria a imagem se saísse devagar.
+    let mbps = mbps.max(5.0);
     ConfigEmissor {
         inicial_bps: mbps * 1.5e6,
         min_bps: mbps * 1.2e6,
@@ -94,7 +96,7 @@ pub fn config_emissor(mbps: f64) -> ConfigEmissor {
 /// UAC prompt or display reset recreates capture without ending the session.
 pub fn sessao(
     mut em: Emissor,
-    cfg: CfgCaptura,
+    mut cfg: CfgCaptura,
     monitor_inicial: u32,
     segundos: f64,
     parar: &AtomicBool,
@@ -164,6 +166,7 @@ pub fn sessao(
             }
         }
         let mut switch = None;
+        let mut pede_qualidade = None;
         while let Some(b) = em.outros.pop_front() {
             if em.cifrado() {
                 match crate::social::le(&b) {
@@ -209,6 +212,10 @@ pub fn sessao(
                             arg,
                         } => switch = Some(arg as u32),
                         Ev::Controle {
+                            cmd: CMD_QUALIDADE,
+                            arg,
+                        } => pede_qualidade = Some(arg),
+                        Ev::Controle {
                             cmd: CMD_AUDIO,
                             arg,
                         } => som.configure(arg),
@@ -252,6 +259,24 @@ pub fn sessao(
                 resultado.texto()
             )));
             proximo_diagnostico_entrada = Some(Instant::now() + Duration::from_secs(1));
+        }
+        if let Some((arg, n)) =
+            pede_qualidade.and_then(|arg| crate::qualidade::nivel(arg).map(|n| (arg, n)))
+        {
+            if (cfg.mbps, cfg.fps) != (n.mbps, n.fps) {
+                (cfg.mbps, cfg.fps) = (n.mbps, n.fps);
+                let novo = config_emissor(n.mbps);
+                (em.ctl.min_bps, em.ctl.max_bps) = (novo.min_bps, novo.max_bps);
+                em.ctl.alvo_bps = novo.inicial_bps;
+                // O Windows só deixa uma captura por monitor: dá tempo de a atual soltar a dela.
+                video = None;
+                retry = Instant::now() + Duration::from_millis(150);
+                telemetria_enviada.clear();
+            }
+            let msg = crate::servico::mensagem(&crate::qualidade::confirmacao(arg));
+            for _ in 0..3 {
+                em.envia_cru(&msg);
+            }
         }
         if let Some(next) = switch.filter(|&m| m < win::conta_monitores().max(1) && m != monitor) {
             monitor = next;
@@ -488,6 +513,8 @@ pub struct EstadoAnfitriao {
     /// Pacotes de extensão recebidos e escritos pelo Silli aberto na sessão do usuário.
     pub extensoes: VecDeque<Vec<u8>>,
     pub extensoes_saida: VecDeque<Vec<u8>>,
+    /// A janela achou um pedido de prévia na fila (quem responde é `papel::vigia`).
+    pub pede_papel: bool,
     /// Alguém pediu pra entrar sem senha: a janela pergunta.
     pub pedido: Option<PedidoAceite>,
     /// Resposta da janela: (id do pedido, aceitou?).
@@ -851,6 +878,108 @@ mod testes_conexao {
         assert!(connected);
         assert!(rx.cifrado());
         assert!(rx.sessao.is_some());
+    }
+
+    /// Sessão de verdade neste PC (captura, codificador, cifra e prévia), sem rede externa:
+    /// cargo test --release -p silli troca_qualidade_ao_vivo -- --ignored --nocapture
+    #[test]
+    #[ignore = "captura a tela deste PC (só na memória) por uns 15 s"]
+    fn troca_qualidade_ao_vivo() {
+        use crate::entrada::{le_ack, CanalEnvio};
+        use crate::{papel, qualidade};
+        use silli_transporte::cifra::Cifra;
+        let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let local = socket.local_addr().unwrap();
+        let mut rx = Receptor::new(socket);
+        let estado: Arc<Mutex<EstadoAnfitriao>> = Arc::default();
+        estado.lock().unwrap().em_sessao = Some((local, "teste".into()));
+        papel::vigia(estado.clone());
+        let host = std::thread::spawn(move || {
+            let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+            let cfg = CfgCaptura::default();
+            let mut em = Emissor::conecta(socket, local, config_emissor(cfg.mbps)).unwrap();
+            em.ativa_cifra(Cifra::nova([3; 32], [4; 32]));
+            sessao(em, cfg, 0, 14.0, &AtomicBool::new(false), Some(estado)).unwrap();
+        });
+        let mut canal = CanalEnvio::default();
+        let mut previa = papel::Recebe::default();
+        let mut jpeg = None;
+        let (inicio, mut etapa, mut pediu) = (Instant::now(), 0u16, Instant::now());
+        let (mut confirmadas, mut quadros) = (Vec::new(), 0);
+        let (mut ultimo_quadro, mut maior_pausa) = (None::<Instant>, Duration::ZERO);
+        let mut quadros_por_etapa = Vec::new();
+        while inicio.elapsed() < Duration::from_secs(16) && !host.is_finished() {
+            // A cada 3 s troca: Alta, Média, Econômica e de volta à Máxima.
+            if inicio.elapsed() > Duration::from_secs(3 * (u64::from(etapa) + 1)) && etapa < 4 {
+                etapa += 1;
+                quadros_por_etapa.push((quadros, maior_pausa));
+                (quadros, maior_pausa) = (0, Duration::ZERO);
+                canal.empurra(Ev::Controle {
+                    cmd: CMD_QUALIDADE,
+                    arg: etapa % 4,
+                });
+                // Nível desconhecido não muda nada nem é confirmado.
+                canal.empurra(Ev::Controle {
+                    cmd: CMD_QUALIDADE,
+                    arg: 99,
+                });
+                canal.empurra(Ev::Controle {
+                    cmd: CMD_QUALIDADE,
+                    arg: etapa % 4,
+                });
+            }
+            if rx.cifrado() && jpeg.is_none() && pediu.elapsed() > Duration::from_secs(1) {
+                rx.envia_ao_par(&papel::pede());
+                pediu = Instant::now();
+            }
+            if let Some(p) = canal.pacote(agora_us()) {
+                rx.envia_ao_par(&p);
+            }
+            for ev in rx.passo(Duration::from_millis(1)).unwrap() {
+                match ev {
+                    EventoRx::NovaSessao(..) => rx.prepara_cifra(Cifra::nova([4; 32], [3; 32])),
+                    EventoRx::Quadro(_) => {
+                        quadros += 1;
+                        if let Some(t) = ultimo_quadro.replace(Instant::now()) {
+                            maior_pausa = maior_pausa.max(t.elapsed());
+                        }
+                    }
+                    EventoRx::Outro(b) => {
+                        if let Some(s) = le_ack(&b) {
+                            canal.confirma(s);
+                        } else if let Some(m) = crate::servico::le_mensagem(&b) {
+                            if let Some(n) = qualidade::le_confirmacao(m) {
+                                if confirmadas.last() != Some(&n) {
+                                    confirmadas.push(n);
+                                }
+                            }
+                        } else if let Some(papel::Pacote::Parte {
+                            id,
+                            indice,
+                            total,
+                            dados,
+                        }) = papel::le(&b)
+                        {
+                            jpeg = jpeg.or(previa.parte(id, indice, total, dados));
+                        }
+                    }
+                    EventoRx::FimSessao(_) if !host.is_finished() && etapa < 4 => {
+                        panic!("a troca de qualidade derrubou a sessão")
+                    }
+                    _ => {}
+                }
+            }
+        }
+        host.join().unwrap();
+        quadros_por_etapa.push((quadros, maior_pausa));
+        eprintln!("quadros e maior pausa por etapa: {quadros_por_etapa:?}");
+        eprintln!("prévia: {:?} bytes", jpeg.as_ref().map(Vec::len));
+        assert_eq!(confirmadas, [Some(1), Some(2), Some(3), Some(0)]);
+        assert_eq!(quadros_por_etapa.len(), 5);
+        for (quadros, pausa) in &quadros_por_etapa {
+            assert!(*quadros > 15 && *pausa < Duration::from_millis(1500));
+        }
+        assert!(papel::abre(&jpeg.expect("prévia não chegou")).is_some());
     }
 
     #[test]
