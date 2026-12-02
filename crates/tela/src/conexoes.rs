@@ -475,8 +475,8 @@ mod testes {
 
     #[test]
     fn renomeia_com_enter_e_cancela_com_esc() {
-        let mut h = abre(&[], vec![conexao(606_330_449, "FATRA$ @ FATRA", "")]);
-        no_menu(&mut h, "Mais ações de FATRA$ @ FATRA", "Renomear");
+        let mut h = abre(&[], vec![conexao(606_330_449, "CASA-PC", "")]);
+        no_menu(&mut h, "Mais ações de CASA-PC", "Renomear");
         escreve(&mut h, "PC de casa");
         h.key_press(egui::Key::Enter);
         h.run();
@@ -494,7 +494,7 @@ mod testes {
         escreve(&mut h, " ");
         clica(&mut h, "Salvar");
         assert_eq!(h.state().lista[0].apelido, "", "vazio volta ao nome do PC");
-        h.get_by_label("FATRA$ @ FATRA");
+        h.get_by_label("CASA-PC");
     }
 
     #[test]
@@ -515,12 +515,12 @@ mod testes {
         assert!(h.query_by_label("Sem pasta").is_none(), "grupo vazio some");
 
         no_menu(&mut h, "Opções da pasta Trabalho", "Renomear pasta");
-        escreve(&mut h, "NBN");
+        escreve(&mut h, "Escritório");
         clica(&mut h, "Salvar");
-        assert_eq!(h.state().lista[0].pasta, "NBN");
-        assert_eq!(h.state().conexoes.pastas, ["NBN"]);
+        assert_eq!(h.state().lista[0].pasta, "Escritório");
+        assert_eq!(h.state().conexoes.pastas, ["Escritório"]);
 
-        no_menu(&mut h, "Opções da pasta NBN", "Apagar pasta");
+        no_menu(&mut h, "Opções da pasta Escritório", "Apagar pasta");
         assert_eq!(h.state().lista[0].pasta, "");
         assert!(h.state().conexoes.pastas.is_empty());
         h.get_by_label("Sem pasta");

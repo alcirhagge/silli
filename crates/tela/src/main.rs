@@ -2402,9 +2402,9 @@ mod testes_tela {
         let pasta = std::path::PathBuf::from(std::env::var_os("SILLI_TESTE_FOTOS").expect("pasta"));
         std::env::set_var("APPDATA", &pasta);
         let exemplos = [
-            (606_330_449, "FATRA$ @ FATRA", "PC de casa", "Casa", true),
-            (928_314_641, "alcir @ FATRA", "", "", false),
-            (599_702_925, "NBDEVMN02$ @ NBDEVMN02", "", "Trabalho", true),
+            (606_330_449, "CASA-PC", "PC de casa", "Casa", true),
+            (928_314_641, "ana @ NOTEBOOK", "", "", false),
+            (599_702_925, "SERVIDOR-01", "", "Trabalho", true),
             (111_222_333, "SERVIDOR", "Um nome bem comprido que não cabe inteiro no cartão", "Trabalho", false),
         ];
         let lista = exemplos.map(|(codigo, nome, apelido, pasta, senha)| recentes::Recente {
@@ -2416,9 +2416,22 @@ mod testes_tela {
             quando: 1_796_000_000,
             senha: senha.then(|| "inventada".into()),
         });
-        if let Some(jpeg) = papel::em_uso().and_then(|p| papel::miniatura(&p)) {
-            recentes::grava(&recentes::previa(599_702_925), &jpeg).unwrap();
-            recentes::grava(&recentes::previa(606_330_449), &jpeg).unwrap();
+        // Papéis de parede inventados (nada do PC de quem roda o teste aparece nas fotos).
+        for (codigo, de, para) in [
+            (599_702_925, [0x38u8, 0x0F, 0x32], [0xFFu8, 0x51, 0x59]),
+            (606_330_449, [0x21, 0x60, 0x48], [0xFF, 0xF1, 0x95]),
+        ] {
+            let papel = pasta.join(format!("papel-{codigo}.png"));
+            image::RgbImage::from_fn(1920, 1080, |x, y| {
+                let t = (x + y) as f32 / (1920.0 + 1080.0);
+                image::Rgb(std::array::from_fn(|i| {
+                    (f32::from(de[i]) + (f32::from(para[i]) - f32::from(de[i])) * t) as u8
+                }))
+            })
+            .save(&papel)
+            .unwrap();
+            let jpeg = papel::miniatura(&papel).unwrap();
+            recentes::grava(&recentes::previa(codigo), &jpeg).unwrap();
         }
         recentes::salva_pastas(&["Clientes".into()]).unwrap();
 
@@ -2444,7 +2457,7 @@ mod testes_tela {
         fn ctx(app: &AppSilli) -> &egui::Context {
             app.c.ctx.get().unwrap()
         }
-        const CENAS: [(&str, [f32; 2], Muda); 17] = [
+        const CENAS: [(&str, [f32; 2], Muda); 19] = [
             ("inicial-1280", [1280.0, 760.0], |_| {}),
             ("inicial-1920", [1920.0, 1040.0], |_| {}),
             ("claro-1280", [1280.0, 760.0], |a| tema::define_escuro(ctx(a), false)),
@@ -2478,7 +2491,7 @@ mod testes_tela {
             ("pedido-360", [360.0, 760.0], |a| {
                 a.pedido_visto = 1; // não traz a janela para a frente
                 a.estado.lock().unwrap().pedido = Some(anfitriao::PedidoAceite {
-                    nome: "alcir @ FATRA".into(),
+                    nome: "ana @ NOTEBOOK".into(),
                     de: "10.0.0.5:47801".parse().unwrap(),
                     id: 1,
                 });
@@ -2501,6 +2514,22 @@ mod testes_tela {
                 a.chat_aberto = false;
             }),
             ("sessao-mais-360", [360.0, 760.0], |a| a.mais_opcoes = true),
+            // Para o README: as quatro conexões numa linha, sem nada aberto.
+            ("vitrine-escuro", [1280.0, 720.0], |a| {
+                a.mais_opcoes = false;
+                inicial(a, Tentativa::Parada, "");
+                a.campo_codigo.clear();
+                a.codigo_conferido = false;
+                let mut e = a.estado.lock().unwrap();
+                e.em_sessao = None;
+                e.senha_configurada = true;
+                drop(e);
+                for r in a.c.recentes.lock().unwrap().iter_mut() {
+                    r.pasta.clear();
+                }
+                a.conexoes = conexoes::Conexoes::default();
+            }),
+            ("vitrine-claro", [1280.0, 720.0], |a| tema::define_escuro(ctx(a), false)),
         ];
 
         struct Fotografo {

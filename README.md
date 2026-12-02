@@ -1,81 +1,132 @@
-# Silli
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="silli/marca/logo-escura.svg">
+    <img src="silli/marca/logo-clara.svg" alt="silli" width="260">
+  </picture>
+</p>
 
-Acesso remoto **direto pela rede do provedor**: o vídeo, o mouse e o teclado vão de um PC ao outro
-pelo caminho interno, sem depender da internet nem de servidor de terceiro no meio.
+<p align="center">
+  <b>Acesso remoto direto entre PCs, feito em Rust.</b><br>
+  Vídeo, mouse e teclado vão de um computador ao outro pelo caminho mais curto,
+  cifrados de ponta a ponta, sem servidor de terceiros no meio.
+</p>
+
+<p align="center">
+  <a href="https://darkrevove.cloud/silli/">Baixar para Windows e Android</a>
+</p>
+
+![Tela inicial do silli no modo escuro](docs/telas/inicial-escuro.png)
+
+## O que ele faz
+
+- **Acessar outro PC pelo código.** Cada computador tem um código de 9 números. Com a senha do
+  outro PC, a sessão abre direto; sem senha, a pessoa do outro lado aceita ou recusa.
+- **Conexões salvas** com prévia do papel de parede do outro PC (nunca um print da tela), nome
+  próprio e pastas.
+- **Qualidade da imagem** escolhida por quem acessa: Máxima, Alta, Média ou Econômica.
+- **Durante a sessão:** tela cheia, troca de monitor, captura do mouse, chat, envio de arquivos,
+  áudio do outro PC, texto copiado sincronizado e Ctrl+Alt+Del.
+- **Funciona fora da rede local:** se a conexão direta não abrir (NAT de operadora, 4G/5G, VPN), o
+  ponto de encontro repassa os pacotes, que continuam cifrados de ponta a ponta.
+- **Atualização sozinha:** o app confere um manifesto assinado (Ed25519) e só instala o que a chave
+  embutida aprova.
+- **Modo escuro e claro**, e um app para **Android** que acessa os PCs.
+
+| Modo claro | Configurações | Sessão |
+|---|---|---|
+| ![Modo claro](docs/telas/inicial-claro.png) | ![Configurações](docs/telas/configuracoes.png) | ![Barra da sessão com o menu de qualidade](docs/telas/sessao.png) |
 
 ## Como funciona
 
-- **`silli.exe`** — o app (Windows). A tela inicial mostra o **código** e a **senha** deste PC e um
-  campo pra **acessar outro PC** por código. Com senha entra direto; sem senha, a pessoa do outro PC
-  **aceita ou recusa** numa janela.
-- **Descoberta local** — ao conectar por código, o app procura primeiro na mesma subrede IPv4
-  (UDP 47801). Envia até duas consultas por subrede, sem anúncios periódicos. Só o PC com o código
-  procurado responde, diretamente ao solicitante. A sessão mantém o acesso por senha ou aceite e a
-  criptografia.
-- **Ponto de encontro** (`crates/ponto`) — servidor leve (UDP 47900) usado para procurar o PC quando
-  a tentativa local falha. Os anfitriões renovam seus registros para continuarem localizáveis de
-  fora da LAN. O serviço avisa o PC acessado e a sessão segue diretamente entre os dois PCs. Roda em Docker.
-- **Caminho reserva** (`crates/ponto/src/retransmissor.rs`) — se a conexão direta não abrir em 2 s
-  (NAT de operadora, VPN…), o ponto de encontro repassa os pacotes, já cifrados de ponta a ponta.
-  Ele não tem as chaves da sessão. Liga com `--publico <IPv4 do servidor>`.
-- **Qualidade da imagem** (`crates/tela/src/qualidade.rs`) — quem acessa escolhe (Máxima, Alta, Média
-  ou Econômica) e o PC confirma. Versões antigas ignoram o pedido e continuam na Máxima.
-- **Prévia das conexões** (`crates/tela/src/papel.rs`) — miniatura do papel de parede do outro PC,
-  nunca um print. Quem abre a imagem é a janela, no usuário; o serviço só repassa os pacotes.
-- **Identidade visual** — o manual é `silli-manual-claude-code.pdf`, e o kit fica em `silli/`. As peças ficam em
-  `crates/tela/src/tema.rs` (Windows) e `Visual.kt` (Android). As regras para telas novas estão no `CLAUDE.md`.
-- **Transporte** (`crates/transporte`) — UDP próprio: quadros em pacotes, FEC Reed-Solomon, entrega em
-  ordem, controle de ritmo pelo **atraso** (não pela perda) e **criptografia** de cada pacote.
+```
+ PC que acessa ───────────── caminho direto (UDP, cifrado) ─────────────► PC acessado
+        │                                                                     │
+        └──────── ponto de encontro: acha o PC pelo código e, se a ───────────┘
+                  conexão direta falhar, repassa os pacotes cifrados
+```
+
+- **Descoberta local:** ao conectar por código, o app procura primeiro na mesma subrede IPv4
+  (UDP 47801). Só o PC com aquele código responde.
+- **Ponto de encontro** (`crates/ponto`, UDP 47900): servidor leve, em Docker. Os PCs se registram com
+  o código e a identidade; quem conecta pede o endereço do outro e os dois abrem o caminho direto.
+- **Caminho reserva** (`crates/ponto/src/retransmissor.rs`): se a conexão direta não abrir em 2 s, o
+  ponto de encontro repassa os pacotes. Ele não tem as chaves da sessão.
+- **Transporte próprio** (`crates/transporte`): quadros em pacotes UDP, correção de erros
+  Reed-Solomon, entrega em ordem e ritmo controlado pelo **atraso** (não pela perda).
+- **Vídeo:** captura pela DXGI Desktop Duplication, compressão H.264 pela libavcodec (com a placa de
+  vídeo quando dá) e decodificação direta para a tela.
 
 ## Segurança
 
-- Cada PC tem uma identidade **Ed25519**, registrada no ponto de encontro junto com o código: quem
-  conecta confere que está falando com o PC certo (assinatura no aperto de mão).
-- Chaves da sessão por **X25519 + HKDF-SHA256**; com senha, a senha entra na derivação (prova
-  HMAC-SHA256, a senha nunca trafega).
-- Todo pacote da sessão em **ChaCha20-Poly1305**, uma chave por sentido, com janela anti-repetição.
-- 5 senhas erradas em 10 min bloqueiam o acesso por senha; todo acesso vai pra
+- Cada PC tem uma identidade **Ed25519**, registrada no ponto de encontro junto com o código. Quem
+  conecta confere a assinatura no aperto de mão.
+- Chaves da sessão por **X25519 + HKDF-SHA256**. Com senha, ela entra na derivação (prova
+  HMAC-SHA256); a senha nunca trafega.
+- Cada pacote vai cifrado em **ChaCha20-Poly1305**, com uma chave por sentido e janela contra
+  repetição.
+- 5 senhas erradas em 10 minutos bloqueiam o acesso por senha. Todo acesso fica registrado em
   `%APPDATA%\Silli\acessos.log`.
+- A senha lembrada fica protegida pelo Windows (DPAPI): só o mesmo usuário, no mesmo PC, consegue usar.
 
-## Crates
+## Estrutura
 
-| crate | o que é |
+| Pasta | O que é |
 |---|---|
-| `tela` (binário `silli`) | o app: janela (egui), captura/compressão (ffmpeg provisório), decodificação direta (libavcodec), mouse/teclado, instalador |
-| `transporte` | o protocolo de transporte e a criptografia |
-| `ponto` | o ponto de encontro (servidor + protocolo) |
-| `sonda` | mede latência/variação/perda/banda entre dois PCs |
-| `trafego` | simula vídeo sobre o transporte e mede |
+| `crates/tela` (binário `silli`) | o app do Windows: janela (egui), captura, compressão, decodificação, mouse e teclado, serviço e atualização |
+| `crates/transporte` | o protocolo de transporte e a criptografia |
+| `crates/ponto` | o ponto de encontro e o repasse (servidor + protocolo) |
+| `crates/movel` | o núcleo do app Android em Rust (conexão, criptografia e entrada) |
+| `android/` | o app Android: telas, gestos e vídeo (MediaCodec) em Kotlin, sem bibliotecas externas |
+| `crates/sonda`, `crates/trafego` | ferramentas para medir a rede e simular vídeo sobre o transporte |
+| `installer/` | o instalador do Windows (Inno Setup) |
+| `silli/` | identidade visual: marca, ícones, cores, fontes (Open Sans, licença OFL) e guia |
 
 ## Compilar
 
+Windows, com Rust estável:
+
 ```
 cargo build --release
-cargo test --release
+cargo test
 ```
 
-A captura usa DXGI Desktop Duplication e a compressão usa a libavcodec carregada pelo app. Ao lado do
-`silli.exe` ficam as DLLs `avcodec-62`, `avutil-60`, `swresample-6` e `swscale-9` (build *shared* do
-FFmpeg 8.1). Em desenvolvimento elas ficam em `ferramentas/ffmpeg-shared/bin` (fora do git). A ponte
-C para os campos públicos das structs FFmpeg é compilada com `cc` e os cabeçalhos em
-`ferramentas/ffmpeg-shared/include`.
-## Instalar num PC
+O app carrega as DLLs do FFmpeg 8.1 (*shared*): `avcodec-62`, `avutil-60`, `swresample-6` e
+`swscale-9`, ao lado do `silli.exe`. Em desenvolvimento, elas e os cabeçalhos ficam em
+`ferramentas/ffmpeg-shared/` (fora do git). A ponte em C para as structs do FFmpeg é compilada com `cc`.
 
-PowerShell **como Administrador**, na pasta com o `silli.exe` e as DLLs:
+Fotos da tela, sem abrir janela na frente e com dados inventados:
+
+```
+$env:SILLI_TESTE_FOTOS = 'pasta'; cargo test -p silli fotos_da_tela -- --ignored
+```
+
+### Instalar num PC
+
+Pelo [instalador](https://darkrevove.cloud/silli/), ou no PowerShell **como Administrador**, na pasta
+com o `silli.exe` e as DLLs:
 
 ```
 .\silli.exe instalar
 ```
 
-Instala em `C:\Program Files\Silli`, abre sozinho no logon e mostra o código e a senha.
+Instala em `C:\Program Files\Silli`, registra o serviço e abre sozinho no logon.
 
-## App Android (`android/` + `crates/movel`)
+### Ponto de encontro
 
-- **`crates/movel`** — conexão, autenticação, criptografia e entrada em Rust. Usa os mesmos arquivos de
-  protocolo do app do Windows. `simulador` é um PC falso para testes (nunca entra no APK).
-- **`android/`** — telas, gestos e vídeo (MediaCodec) em Kotlin, sem bibliotecas externas. Android 8.0+.
-- Gerar: `android\compilar.ps1` (teste, fala só com o PC simulado em `10.0.2.2:47950`) ou
-  `android\compilar.ps1 -Release`, com `SILLI_ANDROID_ASSINATURA` apontando para o `.properties` da chave
-  (`arquivo`, `alias`, `senha`). Toda versão publicada precisa de `versionCode` maior e da **mesma chave**.
-- PC simulado: `cargo run --release -p silli-movel --example pc_simulado --features simulador -- video.h264 1280 720`
-  (H.264 Annex B com AUD). No emulador x86 use vídeo leve: o relógio HPET derruba pacotes em taxa alta.
+```
+cargo run --release -p silli-ponto -- --publico <IPv4 do servidor>
+```
+
+### App Android
+
+- `android\compilar.ps1` gera a versão de teste, que fala só com o PC simulado em `10.0.2.2:47950`.
+- `android\compilar.ps1 -Release` gera a versão publicada. A variável `SILLI_ANDROID_ASSINATURA`
+  aponta para o `.properties` da chave (`arquivo`, `alias`, `senha`), que fica fora do repositório.
+- PC simulado para testes:
+  `cargo run --release -p silli-movel --example pc_simulado --features simulador -- video.h264 1280 720`
+
+## Visual
+
+O manual (`silli-manual-claude-code.pdf`) e o kit em `silli/` definem cores, marca e componentes. As
+peças ficam em `crates/tela/src/tema.rs` (Windows) e em `Visual.kt` (Android); as regras para telas
+novas estão no `CLAUDE.md`.
