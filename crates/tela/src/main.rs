@@ -72,8 +72,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 20";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}20";
+const TITULO_APP: &str = "silli 0.1.0 - Build 21";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}21";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -1535,7 +1535,10 @@ struct AppSilli {
     ultima_conexao: Option<(u32, String, bool)>,
     /// O código já foi digitado até o fim: agora dá para apontar erro.
     codigo_conferido: bool,
-    opcoes_abertas: bool,
+    /// A tela de Configurações está aberta no lugar da inicial.
+    configuracoes: bool,
+    /// Até quando (s) o botão mostra "Copiado".
+    copiado_ate: f64,
     mais_opcoes: bool,
     /// Quem abriu cada janela recebe o foco de volta quando ela fecha.
     dono_chat: Option<egui::Id>,
@@ -1644,7 +1647,8 @@ impl AppSilli {
             marca: None,
             ultima_conexao: None,
             codigo_conferido: false,
-            opcoes_abertas: false,
+            configuracoes: false,
+            copiado_ate: 0.0,
             mais_opcoes: false,
             dono_chat: None,
             dono_arquivos: None,
@@ -2245,7 +2249,7 @@ impl eframe::App for AppSilli {
         let ponteiro = ctx.input(|i| i.pointer.latest_pos());
         let mut barra_rect: Option<egui::Rect> = None;
         if !self.tela_cheia {
-            let moldura = egui::Frame::new().fill(tema::CREME).inner_margin(8);
+            let moldura = tema::faixa().inner_margin(8);
             let r = egui::Panel::top("barra")
                 .frame(moldura)
                 .show(ui, |ui| self.barra(ui, monitor, monitores, par, &status));
@@ -2437,9 +2441,17 @@ mod testes_tela {
             p.pede_qualidade(Some(606_330_449), 3);
             p.qualidade_confirmada = Some(3);
         }
-        const CENAS: [(&str, [f32; 2], Muda); 13] = [
-            ("inicial-1280", [1280.0, 1500.0], |_| {}),
+        fn ctx(app: &AppSilli) -> &egui::Context {
+            app.c.ctx.get().unwrap()
+        }
+        const CENAS: [(&str, [f32; 2], Muda); 17] = [
+            ("inicial-1280", [1280.0, 760.0], |_| {}),
+            ("inicial-1920", [1920.0, 1040.0], |_| {}),
+            ("claro-1280", [1280.0, 760.0], |a| tema::define_escuro(ctx(a), false)),
+            ("config-claro-1280", [1280.0, 1300.0], |a| a.configuracoes = true),
+            ("config-1280", [1280.0, 1300.0], |a| tema::define_escuro(ctx(a), true)),
             ("foco-1280", [1280.0, 760.0], |a| {
+                a.configuracoes = false;
                 a.campo_codigo = "606 330 449".into();
             }),
             ("conectando-1280", [1280.0, 760.0], |a| {
@@ -2456,7 +2468,6 @@ mod testes_tela {
             }),
             ("inicial-360", [360.0, 3300.0], |a| {
                 a.campo_codigo.clear();
-                a.opcoes_abertas = true;
                 inicial(a, Tentativa::Parada, "");
                 let mut e = a.estado.lock().unwrap();
                 e.codigo = 599_702_925;
@@ -2514,7 +2525,7 @@ mod testes_tela {
                 let passo = self.quadro % POR_CENA;
                 let cena = CENAS.get(self.quadro / POR_CENA).map(|c| c.0);
                 match (cena, passo) {
-                    (Some("foco-1280"), 10..18) => {
+                    (Some("foco-1280"), 10..22) => {
                         let vez = passo % 2 == 0;
                         entrada.events.push(tecla(egui::Key::Tab, vez));
                     }

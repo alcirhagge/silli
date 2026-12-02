@@ -1,6 +1,9 @@
 //! Identidade visual do silli para o egui: cores, letras, medidas e componentes num lugar só.
 //! A referência é `silli-manual-claude-code.pdf` (na raiz); as cores são as de
 //! `silli/interface/silli.css`. Tela nova usa o que está aqui; se faltar uma peça, ela entra aqui.
+//!
+//! No PC, as medidas são de mesa (mouse e teclado): controles de 36 px e letras de 14 px. O modo
+//! escuro é o padrão; o claro é o do kit. A escolha fica em `%APPDATA%\Silli\tema.txt`.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Frame, Margin, RichText, Stroke, StrokeKind,
@@ -8,36 +11,108 @@ use eframe::egui::{
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+// Cores do kit.
 pub const AMEIXA: Color32 = Color32::from_rgb(0x38, 0x0F, 0x32);
 pub const CREME: Color32 = Color32::from_rgb(0xFF, 0xF9, 0xE8);
 pub const MANTEIGA: Color32 = Color32::from_rgb(0xFF, 0xF1, 0x95);
+pub const CORAL: Color32 = Color32::from_rgb(0xFF, 0x51, 0x59);
 pub const CONECTADO: Color32 = Color32::from_rgb(0x21, 0x60, 0x48);
 pub const ERRO: Color32 = Color32::from_rgb(0x98, 0x2B, 0x38);
-/// Dica dentro do campo: mais clara que o texto digitado, ainda legível (contraste acima de 4,5).
-const DICA: Color32 = Color32::from_rgb(0x74, 0x55, 0x69);
 const INDISPONIVEL: Color32 = Color32::from_rgb(0xE8, 0xDD, 0xD8);
 
-/// Altura mínima de botões, campos e itens de menu.
-pub const ALTURA: f32 = 48.0;
+/// Cores de uma tela. O texto e os estados têm contraste de leitura (4,5) sobre os fundos em que
+/// aparecem, e o contorno de campos e botões tem pelo menos 3 (confere `testes`).
+#[derive(Clone, Copy, Debug)]
+pub struct Paleta {
+    /// Atrás de tudo.
+    pub fundo: Color32,
+    /// Cartões, barras e janelas.
+    pub superficie: Color32,
+    /// Dentro dos campos.
+    pub campo: Color32,
+    pub texto: Color32,
+    /// Rótulos, detalhes e dicas dentro dos campos.
+    pub suave: Color32,
+    /// Separa áreas (cartões, barras); não precisa de contraste.
+    pub borda: Color32,
+    /// Em volta do que se clica ou digita.
+    pub contorno: Color32,
+    /// Opção atual, item sob o mouse e avisos que pedem atenção.
+    pub destaque: Color32,
+    pub principal: Color32,
+    pub principal_texto: Color32,
+    relevo: Color32,
+    indisponivel: Color32,
+    indisponivel_texto: Color32,
+    pub conectado: Color32,
+    pub erro: Color32,
+    foco: Color32,
+    selecao: Color32,
+    sombra: Color32,
+    /// Atrás de um diálogo.
+    veu: Color32,
+}
+
+/// O kit como ele é: creme, ameixa e manteiga.
+pub const CLARA: Paleta = Paleta {
+    fundo: Color32::from_rgb(0xF6, 0xEE, 0xDA),
+    superficie: CREME,
+    campo: CREME,
+    texto: AMEIXA,
+    suave: Color32::from_rgb(0x74, 0x55, 0x69),
+    borda: Color32::from_rgb(0xE2, 0xD3, 0xC1),
+    contorno: Color32::from_rgb(0x8C, 0x6A, 0x84),
+    destaque: MANTEIGA,
+    principal: AMEIXA,
+    principal_texto: CREME,
+    relevo: Color32::from_rgb(0x1A, 0x06, 0x17),
+    indisponivel: INDISPONIVEL,
+    indisponivel_texto: AMEIXA,
+    conectado: CONECTADO,
+    erro: ERRO,
+    foco: AMEIXA,
+    selecao: MANTEIGA,
+    sombra: Color32::from_rgba_premultiplied(0x38, 0x0F, 0x32, 0x40),
+    veu: Color32::from_rgba_premultiplied(0x12, 0x05, 0x10, 0x52),
+};
+
+/// Ameixa bem escura no fundo; manteiga no botão principal e no foco (o manual pede anel manteiga
+/// em fundo escuro). Verde e vinho do kit não se leem no escuro: aqui são versões claras.
+pub const ESCURA: Paleta = Paleta {
+    fundo: Color32::from_rgb(0x1C, 0x09, 0x19),
+    superficie: Color32::from_rgb(0x2A, 0x0E, 0x26),
+    campo: Color32::from_rgb(0x1C, 0x09, 0x19),
+    texto: CREME,
+    suave: Color32::from_rgb(0xB5, 0x9A, 0xAE),
+    borda: Color32::from_rgb(0x47, 0x21, 0x3F),
+    contorno: Color32::from_rgb(0x8A, 0x5F, 0x82),
+    destaque: Color32::from_rgb(0x4A, 0x1F, 0x43),
+    principal: MANTEIGA,
+    principal_texto: AMEIXA,
+    relevo: Color32::from_rgb(0x9C, 0x8A, 0x3A),
+    indisponivel: Color32::from_rgb(0x3B, 0x24, 0x37),
+    indisponivel_texto: Color32::from_rgb(0xB5, 0x9A, 0xAE),
+    conectado: Color32::from_rgb(0x6F, 0xD6, 0xA6),
+    erro: CORAL,
+    foco: MANTEIGA,
+    selecao: Color32::from_rgb(0x6A, 0x35, 0x61),
+    sombra: Color32::from_rgba_premultiplied(0, 0, 0, 0x90),
+    veu: Color32::from_rgba_premultiplied(0, 0, 0, 0x8C),
+};
+
+/// Altura mínima de botões e campos.
+pub const ALTURA: f32 = 36.0;
 /// Abaixo desta largura, os controles ficam empilhados.
 pub const ESTREITA: f32 = 640.0;
-/// Largura máxima de um formulário.
+/// Largura máxima de um formulário ou menu.
 pub const FORMULARIO: f32 = 480.0;
-const RAIO: u8 = 12;
-const RAIO_CARTAO: u8 = 16;
-const BORDA: Stroke = Stroke {
-    width: 2.0,
-    color: AMEIXA,
-};
+const RAIO: u8 = 8;
+const RAIO_CARTAO: u8 = 12;
 /// Relevo do botão principal e quanto ele desce ao ser pressionado.
-const RELEVO: f32 = 3.0;
-const FOCO: f32 = 3.0;
-const SOMBRA_PAINEL: egui::Shadow = egui::Shadow {
-    offset: [4, 6],
-    blur: 0,
-    spread: 0,
-    color: AMEIXA,
-};
+const RELEVO: f32 = 2.0;
+const FOCO: f32 = 2.0;
+/// Respiro dentro de um cartão.
+pub const RESPIRO: i8 = 16;
 
 // ---------------------------------------------------------------- letras
 
@@ -51,33 +126,44 @@ fn extra(tamanho: f32) -> FontId {
 
 /// Inicial do nome, no lugar da prévia.
 pub fn letra_grande() -> FontId {
-    extra(48.0)
+    extra(32.0)
 }
 
-/// Título de tela: 28/34, peso 800.
+/// Título de tela ou de seção: 20/26, peso 800.
 pub fn titulo(s: impl Into<String>) -> RichText {
     RichText::new(s)
-        .font(extra(28.0))
-        .line_height(Some(34.0))
-        .color(AMEIXA)
+        .font(extra(20.0))
+        .line_height(Some(26.0))
+        .color(cor().texto)
+}
+
+/// Número que se lê de longe (o código deste PC).
+pub fn numero(s: impl Into<String>) -> RichText {
+    RichText::new(s)
+        .font(extra(26.0))
+        .line_height(Some(32.0))
+        .color(cor().texto)
 }
 
 /// Título dentro de um cartão ou de uma janela.
 pub fn subtitulo(s: impl Into<String>) -> RichText {
     RichText::new(s)
-        .font(negrito(16.0))
-        .line_height(Some(24.0))
-        .color(AMEIXA)
+        .font(negrito(14.0))
+        .line_height(Some(20.0))
+        .color(cor().texto)
 }
 
-/// Corpo: 16/24.
+/// Corpo: 14/20.
 pub fn texto(s: impl Into<String>) -> RichText {
-    RichText::new(s).size(16.0).line_height(Some(24.0))
+    RichText::new(s).size(14.0).line_height(Some(20.0))
 }
 
-/// Rótulos e detalhes: 14/20.
+/// Rótulos e detalhes: 12/16, na cor suave.
 pub fn rotulo(s: impl Into<String>) -> RichText {
-    RichText::new(s).size(14.0).line_height(Some(20.0))
+    RichText::new(s)
+        .size(12.0)
+        .line_height(Some(16.0))
+        .color(cor().suave)
 }
 
 fn fontes() -> egui::FontDefinitions {
@@ -117,25 +203,71 @@ fn fontes() -> egui::FontDefinitions {
 
 /// Com as animações do Windows desligadas, o botão não se move.
 static MOVIMENTO_REDUZIDO: AtomicBool = AtomicBool::new(false);
+static ESCURO: AtomicBool = AtomicBool::new(true);
 
 /// Lê de novo a opção "Efeitos de animação" do Windows.
 pub fn confere_movimento() {
     MOVIMENTO_REDUZIDO.store(!crate::win::animacoes_ligadas(), Ordering::Relaxed);
 }
 
+pub fn escuro() -> bool {
+    ESCURO.load(Ordering::Relaxed)
+}
+
+/// As cores do modo atual.
+pub fn cor() -> &'static Paleta {
+    if escuro() {
+        &ESCURA
+    } else {
+        &CLARA
+    }
+}
+
+fn preferencia() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("APPDATA")?;
+    Some(std::path::PathBuf::from(base).join("Silli").join("tema.txt"))
+}
+
+/// Troca o modo e lembra da escolha (só deste usuário, neste PC).
+pub fn define_escuro(ctx: &egui::Context, escuro: bool) {
+    ESCURO.store(escuro, Ordering::Relaxed);
+    aplica_cores(ctx);
+    if let Some(arquivo) = preferencia() {
+        let nome = if escuro { "escuro" } else { "claro" };
+        if let Err(e) = crate::recentes::grava(&arquivo, nome.as_bytes()) {
+            eprintln!("aviso: não consegui guardar o tema: {e}");
+        }
+    }
+}
+
 /// Aplica o tema a tudo, inclusive às peças do próprio egui.
 pub fn aplica(ctx: &egui::Context) {
     confere_movimento();
+    if let Some(arquivo) = preferencia() {
+        if let Ok(s) = std::fs::read_to_string(arquivo) {
+            ESCURO.store(s.trim() != "claro", Ordering::Relaxed);
+        }
+    }
     ctx.set_fonts(fontes());
-    ctx.set_theme(egui::Theme::Light);
+    aplica_cores(ctx);
+}
+
+fn aplica_cores(ctx: &egui::Context) {
+    let p = *cor();
+    let escuro = escuro();
+    ctx.set_theme(if escuro {
+        egui::Theme::Dark
+    } else {
+        egui::Theme::Light
+    });
     ctx.all_styles_mut(|s| {
         use egui::TextStyle::{Body, Button, Heading, Monospace, Small};
         s.text_styles = [
-            (Small, FontId::proportional(14.0)),
-            (Body, FontId::proportional(16.0)),
-            (Monospace, FontId::monospace(16.0)),
-            (Button, negrito(16.0)),
-            (Heading, negrito(16.0)),
+            (Small, FontId::proportional(12.0)),
+            (Body, FontId::proportional(14.0)),
+            (Monospace, FontId::monospace(14.0)),
+            (Button, negrito(14.0)),
+            (Heading, negrito(14.0)),
         ]
         .into();
         s.animation_time = if MOVIMENTO_REDUZIDO.load(Ordering::Relaxed) {
@@ -146,36 +278,42 @@ pub fn aplica(ctx: &egui::Context) {
 
         let e = &mut s.spacing;
         e.item_spacing = egui::vec2(8.0, 8.0);
-        e.button_padding = egui::vec2(20.0, 10.0);
-        e.window_margin = Margin::same(24);
-        e.menu_margin = Margin::same(8);
-        e.interact_size = egui::vec2(ALTURA, 24.0);
-        e.icon_width = 24.0;
-        e.icon_width_inner = 14.0;
+        e.button_padding = egui::vec2(14.0, 8.0);
+        e.window_margin = Margin::same(RESPIRO);
+        e.menu_margin = Margin::same(6);
+        e.interact_size = egui::vec2(ALTURA, 20.0);
+        e.icon_width = 18.0;
+        e.icon_width_inner = 10.0;
         e.icon_spacing = 8.0;
-        e.slider_rail_height = 8.0;
+        e.slider_rail_height = 6.0;
 
-        let mut v = egui::Visuals::light();
+        let mut v = if escuro {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        v.dark_mode = escuro;
         v.override_text_color = None;
-        v.weak_text_color = Some(DICA);
+        v.weak_text_color = Some(p.suave);
         v.disabled_alpha = 1.0;
-        v.panel_fill = CREME;
-        v.window_fill = CREME;
-        v.window_stroke = BORDA;
+        v.panel_fill = p.fundo;
+        v.window_fill = p.superficie;
+        v.window_stroke = Stroke::new(1.0, p.borda);
         v.window_corner_radius = CornerRadius::same(RAIO_CARTAO);
         v.menu_corner_radius = CornerRadius::same(RAIO_CARTAO);
-        v.window_shadow = SOMBRA_PAINEL;
-        v.popup_shadow = SOMBRA_PAINEL;
+        v.window_shadow = sombra(&p);
+        v.popup_shadow = sombra(&p);
         v.window_highlight_topmost = false;
-        v.faint_bg_color = MANTEIGA;
-        v.extreme_bg_color = CREME;
-        v.code_bg_color = CREME;
-        v.text_edit_bg_color = Some(CREME);
-        v.hyperlink_color = AMEIXA;
-        v.warn_fg_color = ERRO;
-        v.error_fg_color = ERRO;
-        v.selection.bg_fill = MANTEIGA;
-        v.selection.stroke = Stroke::new(1.0, AMEIXA);
+        v.faint_bg_color = p.destaque;
+        v.extreme_bg_color = p.campo;
+        v.code_bg_color = p.campo;
+        v.text_edit_bg_color = Some(p.campo);
+        v.hyperlink_color = p.texto;
+        v.warn_fg_color = p.erro;
+        v.error_fg_color = p.erro;
+        v.selection.bg_fill = p.selecao;
+        v.selection.stroke = Stroke::new(1.0, p.texto);
+        v.text_cursor.stroke = Stroke::new(2.0, p.texto);
         let w = &mut v.widgets;
         for w in [
             &mut w.noninteractive,
@@ -185,19 +323,31 @@ pub fn aplica(ctx: &egui::Context) {
             &mut w.open,
         ] {
             w.corner_radius = CornerRadius::same(RAIO);
-            w.bg_fill = CREME;
-            w.weak_bg_fill = CREME;
-            w.bg_stroke = BORDA;
-            w.fg_stroke = BORDA;
+            w.bg_fill = p.campo;
+            w.weak_bg_fill = p.campo;
+            w.bg_stroke = Stroke::new(1.0, p.contorno);
+            w.fg_stroke = Stroke::new(1.5, p.texto);
             w.expansion = 0.0;
         }
+        // Linhas que separam áreas (painéis).
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.borda);
+        w.noninteractive.bg_fill = p.superficie;
         w.noninteractive.fg_stroke.width = 1.0;
         for w in [&mut w.hovered, &mut w.active, &mut w.open] {
-            w.bg_fill = MANTEIGA;
-            w.weak_bg_fill = MANTEIGA;
+            w.bg_fill = p.destaque;
+            w.weak_bg_fill = p.destaque;
         }
         s.visuals = v;
     });
+}
+
+fn sombra(p: &Paleta) -> egui::Shadow {
+    egui::Shadow {
+        offset: [3, 5],
+        blur: 12,
+        spread: 0,
+        color: p.sombra,
+    }
 }
 
 // ---------------------------------------------------------------- superfícies
@@ -205,22 +355,27 @@ pub fn aplica(ctx: &egui::Context) {
 /// Cartão comum: plano.
 pub fn cartao() -> Frame {
     Frame::new()
-        .fill(CREME)
-        .stroke(BORDA)
+        .fill(cor().superficie)
+        .stroke(Stroke::new(1.0, cor().borda))
         .corner_radius(RAIO_CARTAO)
-        .inner_margin(24)
+        .inner_margin(RESPIRO)
 }
 
-/// O que se abre acima da tela tem a sombra sólida.
+/// O que se abre acima da tela tem sombra.
 pub fn painel() -> Frame {
-    cartao().shadow(SOMBRA_PAINEL)
+    cartao().shadow(sombra(cor()))
 }
 
-/// Diálogo que segura a atenção: fundo ameixa a 32% atrás.
+/// Faixa de cima ou da lateral: superfície sem cantos.
+pub fn faixa() -> Frame {
+    Frame::new().fill(cor().superficie)
+}
+
+/// Diálogo que segura a atenção: véu escuro atrás.
 pub fn dialogo(id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id))
         .frame(painel())
-        .backdrop_color(AMEIXA.gamma_multiply(0.32))
+        .backdrop_color(cor().veu)
 }
 
 /// Linha com tudo centralizado na altura de um botão principal.
@@ -237,8 +392,8 @@ pub fn linha<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
 /// Ponto colorido + texto: a cor nunca informa sozinha.
 pub fn estado(ui: &mut egui::Ui, cor: Color32, s: impl Into<String>) -> egui::Response {
     ui.horizontal_top(|ui| {
-        let (area, _) = ui.allocate_exact_size(egui::vec2(12.0, 24.0), egui::Sense::hover());
-        ui.painter().circle_filled(area.center(), 5.0, cor);
+        let (area, _) = ui.allocate_exact_size(egui::vec2(10.0, 20.0), egui::Sense::hover());
+        ui.painter().circle_filled(area.center(), 4.0, cor);
         ui.add(egui::Label::new(texto(s).color(cor)).wrap())
     })
     .inner
@@ -252,19 +407,14 @@ pub fn mostra_foco(ui: &egui::Ui, r: &egui::Response) {
 }
 
 fn anel_de_foco(ui: &egui::Ui, area: egui::Rect, raio: u8) {
-    let cor = if ui.visuals().dark_mode {
-        MANTEIGA
-    } else {
-        AMEIXA
-    };
-    // 3 px de afastamento e 3 px de traço; pode passar um pouco da área de quem desenha.
+    // Afastamento e traço de 2 px; pode passar um pouco da área de quem desenha.
     let fora = 2.0 * FOCO;
     ui.painter()
         .with_clip_rect(ui.clip_rect().expand(fora))
         .rect_stroke(
             area.expand(FOCO),
             CornerRadius::same(raio + FOCO as u8),
-            Stroke::new(FOCO, cor),
+            Stroke::new(FOCO, cor().foco),
             StrokeKind::Outside,
         );
 }
@@ -275,6 +425,8 @@ fn anel_de_foco(ui: &egui::Ui, area: egui::Rect, raio: u8) {
 enum Tipo {
     Principal,
     Secundario,
+    /// Linha de menu: sem contorno, texto à esquerda, fundo de destaque no mouse.
+    Item,
 }
 
 /// Botão do manual. Desabilitar com `ui.add_enabled(false, …)`.
@@ -326,27 +478,30 @@ impl Botao {
 
 impl egui::Widget for Botao {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
-        const LADO: f32 = 20.0;
+        const LADO: f32 = 14.0;
+        let p = cor();
         let ligado = ui.is_enabled();
         let principal = self.tipo == Tipo::Principal;
-        let (fundo, letra) = match (ligado, principal, self.marcado) {
-            (false, ..) => (INDISPONIVEL, AMEIXA),
-            (true, true, _) => (AMEIXA, CREME),
-            (true, false, Some(true)) => (MANTEIGA, AMEIXA),
-            (true, false, _) => (CREME, AMEIXA),
+        let item = self.tipo == Tipo::Item;
+        let (fundo, letra) = match (ligado, self.tipo, self.marcado) {
+            (false, ..) => (p.indisponivel, p.indisponivel_texto),
+            (true, Tipo::Principal, _) => (p.principal, p.principal_texto),
+            (true, _, Some(true)) => (p.destaque, p.texto),
+            (true, Tipo::Item, _) => (Color32::TRANSPARENT, p.texto),
+            (true, Tipo::Secundario, _) => (p.superficie, p.texto),
         };
         // Rótulo longo quebra a linha em vez de sair da tela.
         let sinal = self.rotulo.chars().count() == 1;
-        let lado = if sinal { 8.0 } else { LADO };
+        let lado = if sinal { 6.0 } else { LADO };
         let largura_max = self.largura.unwrap_or(ui.available_width()).max(ALTURA);
         let mut trabalho = egui::text::LayoutJob::simple(
             self.rotulo.clone(),
-            negrito(16.0),
+            negrito(14.0),
             letra,
             (largura_max - 2.0 * lado).max(1.0),
         );
         for s in &mut trabalho.sections {
-            s.format.line_height = Some(24.0);
+            s.format.line_height = Some(20.0);
         }
         let letras = ui.fonts_mut(|f| f.layout_job(trabalho));
         let largura = self
@@ -386,19 +541,28 @@ impl egui::Widget for Botao {
                 area.min + egui::vec2(0.0, RELEVO),
                 egui::vec2(largura, altura),
             );
-            ui.painter().rect_filled(sombra, raio, AMEIXA);
+            ui.painter().rect_filled(sombra, raio, p.relevo);
         }
+        let fundo = if item && ligado && r.hovered() {
+            p.destaque
+        } else {
+            fundo
+        };
         ui.painter().rect_filled(face, raio, fundo);
-        if !principal && ligado {
+        if self.tipo == Tipo::Secundario && ligado {
             ui.painter()
-                .rect_stroke(face, raio, BORDA, StrokeKind::Inside);
+                .rect_stroke(face, raio, Stroke::new(1.0, p.contorno), StrokeKind::Inside);
         }
-        let onde = face.center() - letras.size() / 2.0;
-        if ligado && r.hovered() {
+        let onde = if item {
+            egui::pos2(face.left() + lado, face.center().y - letras.size().y / 2.0)
+        } else {
+            face.center() - letras.size() / 2.0
+        };
+        if ligado && r.hovered() && !item {
             for linha in &letras.rows {
                 let l = linha.rect().translate(onde.to_vec2());
                 ui.painter()
-                    .hline(l.x_range(), l.bottom() - 2.0, Stroke::new(2.0, letra));
+                    .hline(l.x_range(), l.bottom() - 1.0, Stroke::new(1.5, letra));
             }
         }
         ui.painter().galley(onde, letras, letra);
@@ -410,7 +574,7 @@ impl egui::Widget for Botao {
     }
 }
 
-/// Botão que abre um menu. O menu aparece acima da tela, com a sombra de painel.
+/// Botão que abre um menu. O menu aparece acima da tela, com sombra.
 pub fn menu(
     ui: &mut egui::Ui,
     botao: Botao,
@@ -419,19 +583,28 @@ pub fn menu(
     let r = ui.add(botao);
     // Fecha com Esc, ao clicar fora ou quando o item escolhido chama `ui.close()`.
     let fecha = egui::PopupCloseBehavior::CloseOnClickOutside;
-    let menu = egui::Popup::menu(&r).close_behavior(fecha).gap(8.0);
+    let menu = egui::Popup::menu(&r).close_behavior(fecha).gap(6.0);
     menu.show(|ui| {
         ui.set_max_width(FORMULARIO.min(ui.ctx().content_rect().width() - 48.0));
         // O egui justifica o texto dos menus; aqui ele fica alinhado à esquerda.
-        ui.vertical(conteudo);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            conteudo(ui)
+        });
     });
     r
 }
 
 /// Linha de menu. `marcado` = é a opção atual.
 pub fn item(ui: &mut egui::Ui, marcado: bool, s: impl Into<String>) -> egui::Response {
-    let largura = ui.available_width().min(FORMULARIO);
-    ui.add(secundario(s).marcado(marcado).largura(largura))
+    let largura = ui.available_width().clamp(200.0, FORMULARIO);
+    ui.add(Botao::novo(Tipo::Item, s).marcado(marcado).largura(largura))
+}
+
+/// Linha de menu que só faz uma coisa (sem "opção atual").
+pub fn acao(ui: &egui::Ui, s: impl Into<String>) -> Botao {
+    let largura = ui.available_width().clamp(200.0, FORMULARIO);
+    Botao::novo(Tipo::Item, s).largura(largura)
 }
 
 // ---------------------------------------------------------------- campos
@@ -444,10 +617,11 @@ pub fn campo(
     erro: Option<&str>,
 ) -> egui::Response {
     ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
         let etiqueta = ui.label(rotulo(nome));
         let r = campo_sem_rotulo(ui, editor, erro.is_some()).labelled_by(etiqueta.id);
         if let Some(erro) = erro {
-            ui.add(egui::Label::new(rotulo(erro).color(ERRO)).wrap());
+            ui.add(egui::Label::new(rotulo(erro).color(cor().erro)).wrap());
         }
         r
     })
@@ -460,17 +634,18 @@ pub fn campo_sem_rotulo(
     editor: egui::TextEdit<'_>,
     erro: bool,
 ) -> egui::Response {
+    let p = cor();
     let ligado = ui.is_enabled();
     let moldura = Frame::new()
-        .fill(if ligado { CREME } else { INDISPONIVEL })
-        .stroke(Stroke::new(2.0, if erro { ERRO } else { AMEIXA }))
+        .fill(if ligado { p.campo } else { p.indisponivel })
+        .stroke(Stroke::new(1.0, if erro { p.erro } else { p.contorno }))
         .corner_radius(RAIO)
-        // Com a borda: 16 px de cada lado e 48 px de altura.
-        .inner_margin(Margin::symmetric(14, 10));
+        // Com a borda: 12 px de cada lado e 36 px de altura.
+        .inner_margin(Margin::symmetric(11, 7));
     let r = ui.add(
         editor
-            .font(FontId::proportional(16.0))
-            .text_color(AMEIXA)
+            .font(FontId::proportional(14.0))
+            .text_color(if ligado { p.texto } else { p.indisponivel_texto })
             .frame(moldura)
             .min_size(egui::vec2(0.0, ALTURA))
             .align(egui::Align2::LEFT_CENTER),
@@ -481,16 +656,16 @@ pub fn campo_sem_rotulo(
     r
 }
 
-/// Caixa de marcar com área de toque de 48 px.
+/// Caixa de marcar.
 pub fn marcador(ui: &mut egui::Ui, ligado: &mut bool, s: &str) -> egui::Response {
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = ALTURA;
+        ui.spacing_mut().interact_size.y = 28.0;
         let caixa = &mut ui.visuals_mut().widgets;
         for w in [&mut caixa.inactive, &mut caixa.hovered, &mut caixa.active] {
-            w.corner_radius = CornerRadius::same(6);
+            w.corner_radius = CornerRadius::same(4);
         }
-        caixa.noninteractive.corner_radius = CornerRadius::same(6);
-        caixa.noninteractive.bg_fill = INDISPONIVEL;
+        caixa.noninteractive.corner_radius = CornerRadius::same(4);
+        caixa.noninteractive.bg_fill = cor().indisponivel;
         let r = ui.checkbox(ligado, texto(s));
         if r.has_focus() {
             anel_de_foco(ui, r.rect, RAIO);
@@ -504,7 +679,8 @@ pub fn marcador(ui: &mut egui::Ui, ligado: &mut bool, s: &str) -> egui::Response
 
 /// Desenhos da marca. A assinatura não aparece com menos de 100 px: nesse caso é o ícone.
 pub struct Marca {
-    logo: egui::TextureHandle,
+    /// Para fundo claro e para fundo escuro.
+    logo: [egui::TextureHandle; 2],
     icone: egui::TextureHandle,
 }
 
@@ -523,45 +699,34 @@ fn textura(ctx: &egui::Context, nome: &str, png: &[u8]) -> egui::TextureHandle {
 
 impl Marca {
     pub fn carrega(ctx: &egui::Context) -> Self {
-        let logo = include_bytes!("../../../silli/marca/logo-clara.png");
+        let clara = include_bytes!("../../../silli/marca/logo-clara.png");
+        let escura = include_bytes!("../../../silli/marca/logo-escura.png");
         let icone = include_bytes!("../../../silli/icones/silli-256.png");
         Self {
-            logo: textura(ctx, "logo", logo),
+            logo: [
+                textura(ctx, "logo-clara", clara),
+                textura(ctx, "logo-escura", escura),
+            ],
             icone: textura(ctx, "icone", icone),
         }
     }
 
-    /// Faixa de abertura, com a assinatura e a versão.
-    pub fn cabecalho(&self, ui: &mut egui::Ui, versao: &str) {
-        Frame::new()
-            .fill(MANTEIGA)
-            .corner_radius(RAIO_CARTAO)
-            // Uma largura de olho (10% da assinatura) livre em volta da marca.
-            .inner_margin(16)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let t = self.logo.size_vec2();
-                    let largura = 160.0;
-                    let r = ui.add(
-                        egui::Image::new(&self.logo)
-                            .fit_to_exact_size(egui::vec2(largura, largura * t.y / t.x))
-                            .alt_text("silli"),
-                    );
-                    let direita = egui::Layout::right_to_left(egui::Align::Center);
-                    let espaco = egui::vec2(ui.available_width(), r.rect.height());
-                    ui.allocate_ui_with_layout(espaco, direita, |ui| {
-                        ui.add(egui::Label::new(rotulo(versao)).wrap());
-                    });
-                });
-            });
+    /// Assinatura na altura pedida, na versão do fundo atual.
+    pub fn logo(&self, ui: &mut egui::Ui, altura: f32) -> egui::Response {
+        let logo = &self.logo[usize::from(escuro())];
+        let t = logo.size_vec2();
+        ui.add(
+            egui::Image::new(logo)
+                .fit_to_exact_size(egui::vec2(altura * t.x / t.y, altura))
+                .alt_text("silli"),
+        )
     }
 
     pub fn icone(&self, ui: &mut egui::Ui, lado: f32) {
         ui.add(
             egui::Image::new(&self.icone)
                 .fit_to_exact_size(egui::vec2(lado, lado))
-                .corner_radius(8)
+                .corner_radius(6)
                 .alt_text("silli"),
         );
     }
@@ -586,6 +751,7 @@ mod testes {
             ("ameixa", AMEIXA),
             ("creme", CREME),
             ("manteiga", MANTEIGA),
+            ("coral", CORAL),
             ("conectado", CONECTADO),
             ("erro", ERRO),
         ] {
@@ -593,10 +759,16 @@ mod testes {
             let linha = format!("--silli-{nome}: #{r:02X}{g:02X}{b:02X};");
             assert!(css.contains(&linha), "{linha}");
         }
+        // O modo claro é o do kit.
+        assert_eq!(CLARA.texto, AMEIXA);
+        assert_eq!(CLARA.superficie, CREME);
+        assert_eq!(CLARA.conectado, CONECTADO);
+        assert_eq!(CLARA.erro, ERRO);
+        assert_eq!(ESCURA.principal, MANTEIGA);
+        assert_eq!(ESCURA.foco, MANTEIGA, "o manual pede anel manteiga no escuro");
     }
 
-    #[test]
-    fn textos_tem_contraste_de_leitura() {
+    fn contraste(a: Color32, b: Color32) -> f32 {
         let luz = |c: Color32| {
             let [r, g, b, _] = c.to_array().map(|v| {
                 let v = f32::from(v) / 255.0;
@@ -608,22 +780,39 @@ mod testes {
             });
             0.2126 * r + 0.7152 * g + 0.0722 * b
         };
-        let contraste = |a, b| {
-            let (a, b) = (luz(a), luz(b));
-            (a.max(b) + 0.05) / (a.min(b) + 0.05)
-        };
-        for (letra, fundo) in [
-            (AMEIXA, CREME),
-            (AMEIXA, MANTEIGA),
-            (AMEIXA, INDISPONIVEL),
-            (DICA, CREME),
-            (DICA, INDISPONIVEL),
-            (CONECTADO, CREME),
-            (CONECTADO, MANTEIGA),
-            (ERRO, CREME),
-        ] {
-            let c = contraste(letra, fundo);
-            assert!(c >= 4.5, "{letra:?} sobre {fundo:?}: {c}");
+        let (a, b) = (luz(a), luz(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn textos_tem_contraste_de_leitura_nos_dois_modos() {
+        for (modo, p) in [("claro", CLARA), ("escuro", ESCURA)] {
+            let mut pares = vec![
+                ("principal", p.principal_texto, p.principal),
+                ("indisponível", p.indisponivel_texto, p.indisponivel),
+                ("texto no destaque", p.texto, p.destaque),
+            ];
+            for (nome, fundo) in [
+                ("fundo", p.fundo),
+                ("superfície", p.superficie),
+                ("campo", p.campo),
+            ] {
+                pares.push((nome, p.texto, fundo));
+                pares.push((nome, p.suave, fundo));
+                pares.push((nome, p.conectado, fundo));
+                pares.push((nome, p.erro, fundo));
+            }
+            for (onde, letra, fundo) in pares {
+                let c = contraste(letra, fundo);
+                assert!(c >= 4.5, "{modo}, {onde}: {letra:?} sobre {fundo:?}: {c}");
+            }
+            // Contorno de campos e botões, e o anel de foco: 3 (WCAG 1.4.11).
+            for (nome, cor) in [("contorno", p.contorno), ("foco", p.foco)] {
+                for fundo in [p.fundo, p.superficie, p.campo] {
+                    let c = contraste(cor, fundo);
+                    assert!(c >= 3.0, "{modo}, {nome}: {cor:?} sobre {fundo:?}: {c}");
+                }
+            }
         }
     }
 
@@ -645,7 +834,7 @@ mod testes {
     }
 
     #[test]
-    fn botao_tem_as_medidas_do_manual_e_quebra_rotulo_longo() {
+    fn botao_tem_as_medidas_de_mesa_e_quebra_rotulo_longo() {
         let longo = "Encerrar a sessão com o computador de nome muito comprido do escritório";
         let h = tela(360.0, |ui| {
             ui.add(principal("Conectar"));
@@ -655,14 +844,14 @@ mod testes {
         });
         let area = |nome: &str| h.get_by_label(nome).rect();
         assert_eq!(area("Conectar").height(), ALTURA + RELEVO);
-        assert!(area("Conectar").width() > 40.0 + 60.0);
+        assert!(area("Conectar").width() > 28.0 + 50.0);
         assert_eq!(area("Ok").height(), ALTURA);
         assert_eq!(area("Esquecer").size(), egui::vec2(ALTURA, ALTURA));
-        assert!(area(longo).right() <= 360.0 && area(longo).height() > 90.0);
+        assert!(area(longo).right() <= 360.0 && area(longo).height() > ALTURA + 16.0);
     }
 
     #[test]
-    fn campo_tem_48_de_altura_e_mostra_como_corrigir() {
+    fn campo_tem_a_altura_do_botao_e_mostra_como_corrigir() {
         let mut texto = String::new();
         let h = tela(360.0, |ui| {
             let editor = egui::TextEdit::singleline(&mut texto).desired_width(f32::INFINITY);
@@ -673,7 +862,7 @@ mod testes {
         assert!(campo.right() <= 360.0);
         let rotulo = egui::accesskit::Role::Label;
         let nome = h.get_by_role_and_label(rotulo, "Código").rect();
-        assert_eq!(campo.top() - nome.bottom(), 8.0);
+        assert_eq!(campo.top() - nome.bottom(), 4.0);
         assert!(h.get_by_label("Digite os 9 números.").rect().top() >= campo.bottom());
     }
 

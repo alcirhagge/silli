@@ -7,9 +7,12 @@ use eframe::egui;
 use silli_ponto::formata_codigo;
 use std::collections::{HashMap, HashSet};
 
-/// Largura mínima do cartão e espaço entre eles.
-const CARTAO: f32 = 300.0;
-const VAO: f32 = 24.0;
+/// Largura mínima e máxima do cartão, e o espaço entre eles.
+const CARTAO: f32 = 220.0;
+const CARTAO_MAX: f32 = 320.0;
+const VAO: f32 = 16.0;
+/// Respiro dentro do cartão.
+const RESPIRO: f32 = 12.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acao {
@@ -130,7 +133,7 @@ impl Conexoes {
             if pasta.is_empty() && dentro.is_empty() {
                 continue;
             }
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             let aberta = ui
                 .push_id(("pasta", pasta.to_lowercase()), |ui| {
                     self.titulo(ui, pasta, dentro.len(), &mut acao)
@@ -143,12 +146,12 @@ impl Conexoes {
                 let dica = "Pasta vazia. Use “Mover” em uma conexão para trazê-la.";
                 ui.add(egui::Label::new(rotulo(dica)).wrap());
             }
-            // Quantos cartões de pelo menos 300 px cabem; eles dividem a linha por igual.
+            // Quantos cartões de pelo menos 220 px cabem; eles dividem a linha por igual.
             let total = ui.available_width();
             let colunas = (((total + VAO) / (CARTAO + VAO)) as usize).max(1);
             let largura = ((total - VAO * (colunas - 1) as f32) / colunas as f32)
                 .floor()
-                .min(tema::FORMULARIO);
+                .min(CARTAO_MAX);
             for linha in dentro.chunks(colunas) {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = VAO;
@@ -179,7 +182,7 @@ impl Conexoes {
             return aberta;
         }
         let nome = if pasta.is_empty() { "Sem pasta" } else { pasta };
-        ui.horizontal_wrapped(|ui| {
+        tema::linha(ui, |ui| {
             let (sinal, verbo) = if aberta {
                 ("−", "Recolher")
             } else {
@@ -194,20 +197,25 @@ impl Conexoes {
                     self.fechadas.insert(chave);
                 }
             }
-            ui.add(egui::Label::new(subtitulo(nome)).wrap());
+            ui.add(egui::Label::new(subtitulo(nome)).truncate());
             ui.label(rotulo(format!("({n})")));
             if pasta.is_empty() {
                 return;
             }
-            if ui.add(secundario("Renomear pasta")).clicked() {
-                self.edita(Edicao::Pasta(pasta.to_string()), pasta);
-            }
-            let apagar = ui
-                .add(secundario("Apagar pasta"))
-                .on_hover_text("As conexões não são apagadas: vão para “Sem pasta”.");
-            if apagar.clicked() {
-                *acao = Some(Acao::ApagarPasta(pasta.to_string()));
-            }
+            let opcoes = secundario("…").descricao(format!("Opções da pasta {nome}"));
+            tema::menu(ui, opcoes, |ui| {
+                if ui.add(tema::acao(ui, "Renomear pasta")).clicked() {
+                    self.edita(Edicao::Pasta(pasta.to_string()), pasta);
+                    ui.close();
+                }
+                let apagar = ui
+                    .add(tema::acao(ui, "Apagar pasta"))
+                    .on_hover_text("As conexões não são apagadas: vão para “Sem pasta”.");
+                if apagar.clicked() {
+                    *acao = Some(Acao::ApagarPasta(pasta.to_string()));
+                    ui.close();
+                }
+            });
         });
         aberta
     }
@@ -220,14 +228,17 @@ impl Conexoes {
         conectando: bool,
         acao: &mut Option<Acao>,
     ) {
-        // 24 px de respiro e 2 px de borda de cada lado.
-        let dentro = largura - 52.0;
+        // Respiro e 1 px de borda de cada lado.
+        let dentro = largura - 2.0 * RESPIRO - 2.0;
         let conteudo = |ui: &mut egui::Ui| {
             ui.set_width(dentro);
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
-            if self.previa(ui, r, dentro).double_clicked() && !conectando {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+            let previa = self.previa(ui, r, dentro);
+            if previa.double_clicked() && !conectando {
                 *acao = Some(Acao::Conectar(r.codigo));
             }
+            previa.context_menu(|ui| self.menu_cartao(ui, r, acao));
+            ui.add_space(4.0);
             if self.edicao == Some(Edicao::Nome(r.codigo)) {
                 if let Some(novo) = self.campo(ui, "Nome da conexão", &r.nome) {
                     *acao = Some(Acao::Renomear(r.codigo, novo));
@@ -242,30 +253,32 @@ impl Conexoes {
             };
             ui.label(texto(formata_codigo(r.codigo)));
             let detalhe = format!("{} · {acesso}", recentes::ha_quanto(r.quando));
-            ui.add(egui::Label::new(rotulo(detalhe)).wrap());
-            let conectar = principal("Conectar").largura(dentro);
-            if ui.add_enabled(!conectando, conectar).clicked() {
-                *acao = Some(Acao::Conectar(r.codigo));
-            }
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(secundario("Renomear")).clicked() {
-                    self.edita(Edicao::Nome(r.codigo), nome(r));
+            ui.add(egui::Label::new(rotulo(detalhe)).truncate());
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let conectar = principal("Conectar").largura(dentro - tema::ALTURA - 8.0);
+                if ui.add_enabled(!conectando, conectar).clicked() {
+                    *acao = Some(Acao::Conectar(r.codigo));
                 }
-                tema::menu(ui, secundario("Mover"), |ui| self.menu_mover(ui, r, acao));
+                let mais = secundario("…").descricao(format!("Mais ações de {}", nome(r)));
+                tema::menu(ui, mais, |ui| self.menu_cartao(ui, r, acao))
+                    .on_hover_text("Renomear, mover para uma pasta ou esquecer");
             });
-            let esquecer = ui
-                .add(secundario("Esquecer").descricao(format!("Esquecer {}", nome(r))))
-                .on_hover_text("Apaga a conexão, a senha salva e a prévia.");
-            if esquecer.clicked() {
-                *acao = Some(Acao::Esquecer(r.codigo));
-            }
         };
         ui.push_id(r.codigo, |ui| {
-            tema::cartao().show(ui, |ui| ui.vertical(conteudo));
+            let moldura = tema::cartao().inner_margin(RESPIRO);
+            moldura.show(ui, |ui| ui.vertical(conteudo));
         });
     }
 
-    fn menu_mover(&mut self, ui: &mut egui::Ui, r: &Recente, acao: &mut Option<Acao>) {
+    /// Renomear, mover e esquecer: no botão "…" e no clique direito da prévia.
+    fn menu_cartao(&mut self, ui: &mut egui::Ui, r: &Recente, acao: &mut Option<Acao>) {
+        if ui.add(tema::acao(ui, "Renomear")).clicked() {
+            self.edita(Edicao::Nome(r.codigo), nome(r));
+            ui.close();
+        }
+        ui.add_space(4.0);
+        ui.label(rotulo("Mover para"));
         for pasta in std::iter::once("").chain(self.pastas.iter().map(String::as_str)) {
             let aqui = recentes::mesma_pasta(&r.pasta, pasta);
             let nome = if pasta.is_empty() { "Sem pasta" } else { pasta };
@@ -276,8 +289,17 @@ impl Conexoes {
                 ui.close();
             }
         }
-        if tema::item(ui, false, "Criar outra pasta").clicked() {
+        if ui.add(tema::acao(ui, "Criar outra pasta")).clicked() {
             self.edita(Edicao::NovaPasta(Some(r.codigo)), "");
+            ui.close();
+        }
+        ui.separator();
+        let esquecer = tema::acao(ui, "Esquecer").descricao(format!("Esquecer {}", nome(r)));
+        let esquecer = ui
+            .add(esquecer)
+            .on_hover_text("Apaga a conexão, a senha salva e a prévia.");
+        if esquecer.clicked() {
+            *acao = Some(Acao::Esquecer(r.codigo));
             ui.close();
         }
     }
@@ -295,18 +317,19 @@ impl Conexoes {
         let sentido = egui::Sense::CLICK;
         let (area, resposta) = ui.allocate_exact_size(egui::vec2(largura, altura), sentido);
         if let Some(t) = textura {
-            egui::Image::new(&*t).corner_radius(8.0).paint_at(ui, area);
+            egui::Image::new(&*t).corner_radius(6.0).paint_at(ui, area);
             return resposta.on_hover_text("Dois cliques: conectar");
         }
         let p = ui.painter();
-        p.rect_filled(area, 8.0, tema::MANTEIGA);
+        let cores = tema::cor();
+        p.rect_filled(area, 6.0, cores.destaque);
         let letra = nome(r).chars().next().unwrap_or('?').to_uppercase();
         p.text(
             area.center(),
             egui::Align2::CENTER_CENTER,
             letra,
             tema::letra_grande(),
-            tema::AMEIXA,
+            cores.texto,
         );
         resposta.on_hover_text(
             "Dois cliques: conectar\n\
@@ -434,6 +457,13 @@ mod testes {
         h.run();
     }
 
+    /// Abre o menu "…" e clica numa ação.
+    fn no_menu(h: &mut Harness<'_, Tela>, menu: &str, rotulo: &str) {
+        clica(h, menu);
+        h.run();
+        clica(h, rotulo);
+    }
+
     /// Troca o texto do campo aberto.
     fn escreve(h: &mut Harness<'_, Tela>, texto: &str) {
         assert!(h.state().conexoes.edicao.is_some(), "nenhum campo aberto");
@@ -446,21 +476,21 @@ mod testes {
     #[test]
     fn renomeia_com_enter_e_cancela_com_esc() {
         let mut h = abre(&[], vec![conexao(606_330_449, "FATRA$ @ FATRA", "")]);
-        clica(&mut h, "Renomear");
+        no_menu(&mut h, "Mais ações de FATRA$ @ FATRA", "Renomear");
         escreve(&mut h, "PC de casa");
         h.key_press(egui::Key::Enter);
         h.run();
         assert_eq!(h.state().lista[0].apelido, "PC de casa");
         h.get_by_label("PC de casa");
 
-        clica(&mut h, "Renomear");
+        no_menu(&mut h, "Mais ações de PC de casa", "Renomear");
         escreve(&mut h, "outro");
         h.key_press(egui::Key::Escape);
         h.run();
         assert_eq!(h.state().lista[0].apelido, "PC de casa");
         assert_eq!(h.state().conexoes.edicao, None);
 
-        clica(&mut h, "Renomear");
+        no_menu(&mut h, "Mais ações de PC de casa", "Renomear");
         escreve(&mut h, " ");
         clica(&mut h, "Salvar");
         assert_eq!(h.state().lista[0].apelido, "", "vazio volta ao nome do PC");
@@ -475,7 +505,8 @@ mod testes {
         clica(&mut h, "Salvar");
         h.get_by_label_contains("Pasta vazia");
 
-        clica(&mut h, "Mover");
+        clica(&mut h, "Mais ações de PC");
+        h.run();
         // O título da pasta também se chama "Trabalho"; o do menu é o botão.
         h.get_by_role_and_label(egui::accesskit::Role::Button, "Trabalho")
             .click();
@@ -483,13 +514,13 @@ mod testes {
         assert_eq!(h.state().lista[0].pasta, "Trabalho");
         assert!(h.query_by_label("Sem pasta").is_none(), "grupo vazio some");
 
-        clica(&mut h, "Renomear pasta");
+        no_menu(&mut h, "Opções da pasta Trabalho", "Renomear pasta");
         escreve(&mut h, "NBN");
         clica(&mut h, "Salvar");
         assert_eq!(h.state().lista[0].pasta, "NBN");
         assert_eq!(h.state().conexoes.pastas, ["NBN"]);
 
-        clica(&mut h, "Apagar pasta");
+        no_menu(&mut h, "Opções da pasta NBN", "Apagar pasta");
         assert_eq!(h.state().lista[0].pasta, "");
         assert!(h.state().conexoes.pastas.is_empty());
         h.get_by_label("Sem pasta");
@@ -498,8 +529,7 @@ mod testes {
     #[test]
     fn nova_pasta_pelo_menu_mover_ja_leva_a_conexao() {
         let mut h = abre(&[], vec![conexao(1, "PC", "")]);
-        clica(&mut h, "Mover");
-        clica(&mut h, "Criar outra pasta");
+        no_menu(&mut h, "Mais ações de PC", "Criar outra pasta");
         escreve(&mut h, "Casa");
         h.key_press(egui::Key::Enter);
         h.run();
@@ -515,7 +545,7 @@ mod testes {
         h.run();
         assert_eq!(h.state().acoes, [Acao::Conectar(2)]);
         assert_eq!(h.state().lista.len(), 2);
-        clica(&mut h, "Esquecer A");
+        no_menu(&mut h, "Mais ações de A", "Esquecer A");
         assert_eq!(h.state().acoes.last(), Some(&Acao::Esquecer(1)));
         assert_eq!(h.state().lista.len(), 1);
         assert_eq!(h.state().lista[0].codigo, 2);
@@ -525,11 +555,11 @@ mod testes {
     #[test]
     fn cartoes_quebram_a_linha_em_vez_de_sair_da_tela() {
         let longo = "Um nome bem comprido que não cabe inteiro no cartão";
-        for (largura, por_linha) in [(328.0, 1), (700.0, 2), (984.0, 3)] {
-            let lista = (1..=3).map(|n| conexao(n, longo, "")).collect();
+        for (largura, por_linha) in [(300.0, 1), (500.0, 2), (984.0, 4)] {
+            let lista = (1..=5).map(|n| conexao(n, longo, "")).collect();
             let h = abre_com(largura, &[], lista);
             let botoes: Vec<_> = h.get_all_by_label("Conectar").map(|b| b.rect()).collect();
-            assert_eq!(botoes.len(), 3);
+            assert_eq!(botoes.len(), 5);
             assert!(botoes.iter().all(|r| r.right() <= largura), "{botoes:?}");
             let na_primeira = |r: &&egui::Rect| r.top() == botoes[0].top();
             let quantos = botoes.iter().filter(na_primeira).count();

@@ -5,7 +5,10 @@ use super::*;
 use crate::tema::{self, principal, rotulo, secundario, subtitulo, texto, titulo};
 
 /// Espaço entre blocos.
-const BLOCO: f32 = 24.0;
+const BLOCO: f32 = 20.0;
+/// A partir desta largura, o código deste PC fica numa coluna à esquerda.
+const LARGA: f32 = 760.0;
+const LATERAL: f32 = 260.0;
 
 /// Os avisos da rede começam em minúscula; na tela, cada um é uma frase.
 fn frase(s: &str) -> String {
@@ -40,7 +43,8 @@ fn cartao<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
     tema::cartao()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            // `ui.columns` justifica o texto; aqui ele fica alinhado à esquerda.
+            // Dentro do cartão, o espaço é o normal, mesmo entre blocos maiores.
+            ui.spacing_mut().item_spacing.y = 8.0;
             ui.vertical(f).inner
         })
         .inner
@@ -290,6 +294,7 @@ impl AppSilli {
     }
 
     fn opcoes_atualizacao(&mut self, ui: &mut egui::Ui) {
+        // O botão vem abaixo do aviso, e não ao lado: assim os dois nunca ficam desalinhados.
         paragrafo(ui, texto(&self.atualizacao_status));
         if let Some(release) = &self.atualizacao_release {
             let tamanho = transferencia::bytes_humanos(release.tamanho);
@@ -344,9 +349,9 @@ impl AppSilli {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if autenticada {
-                    tema::estado(ui, tema::CONECTADO, format!("Conectado a {nome}"));
+                    tema::estado(ui, tema::cor().conectado, format!("Conectado a {nome}"));
                 } else {
-                    tema::estado(ui, tema::AMEIXA, "Conectando…");
+                    tema::estado(ui, tema::cor().texto, "Conectando…");
                 }
                 paragrafo(ui, rotulo(&resumo));
             });
@@ -558,7 +563,7 @@ impl AppSilli {
                 }
             }
             if let Some(erro) = self.nv12.erro() {
-                paragrafo(ui, rotulo(format!("OpenGL: {erro}")).color(tema::ERRO));
+                paragrafo(ui, rotulo(format!("OpenGL: {erro}")).color(tema::cor().erro));
             }
             let mut cpu = self.c.decoder_cpu.load(Ordering::Relaxed);
             if tema::marcador(ui, &mut cpu, "Decodificar pela CPU").changed() {
@@ -681,55 +686,79 @@ impl AppSilli {
         self.marca.get_or_insert_with(|| tema::Marca::carrega(ctx))
     }
 
-    /// Tela inicial: o código deste PC e o formulário pra acessar outro.
+    /// Tela inicial: barra de cima, o código deste PC à esquerda e, no resto da largura, o
+    /// formulário para acessar outro PC e as conexões salvas. Em janela estreita, tudo empilha.
     pub(super) fn tela_inicial(&mut self, ui: &mut egui::Ui, aviso: &str) {
         let est = self.estado.lock().map(|e| e.clone()).unwrap_or_default();
         let tentativa = self.c.painel.lock().unwrap().tentativa;
-        let margem = if ui.available_width() < tema::ESTREITA {
-            16
-        } else {
-            24
-        };
-        let moldura = egui::Frame::new().fill(tema::CREME).inner_margin(margem);
+        let larga = ui.available_width() >= LARGA;
+        let topo = tema::faixa().inner_margin(egui::Margin::symmetric(16, 8));
+        egui::Panel::top("topo")
+            .frame(topo)
+            .show(ui, |ui| self.barra_de_cima(ui, larga));
+        if self.configuracoes && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.configuracoes = false;
+        }
+        let margem = if larga { 24 } else { 16 };
+        let moldura = egui::Frame::new()
+            .fill(tema::cor().fundo)
+            .inner_margin(margem);
+        if self.configuracoes {
+            egui::CentralPanel::default().frame(moldura).show(ui, |ui| {
+                let rolagem = egui::ScrollArea::vertical().auto_shrink(false);
+                rolagem.show(ui, |ui| {
+                    centro(ui, 760.0, |ui| self.configuracoes(ui, &est));
+                });
+            });
+            return;
+        }
+        if larga {
+            let lateral = tema::faixa().inner_margin(20);
+            egui::Panel::left("este_pc")
+                .resizable(false)
+                .exact_size(LATERAL)
+                .frame(lateral)
+                .show(ui, |ui| self.este_pc(ui, &est));
+        }
         egui::CentralPanel::default().frame(moldura).show(ui, |ui| {
             let rolagem = egui::ScrollArea::vertical().auto_shrink(false);
             rolagem.show(ui, |ui| {
-                centro(ui, 2.0 * tema::FORMULARIO + BLOCO, |ui| {
-                    ui.spacing_mut().item_spacing.y = BLOCO;
-                    // Cada bloco volta ao espaçamento normal por dentro.
-                    let bloco = |ui: &mut egui::Ui| ui.spacing_mut().item_spacing.y = 8.0;
-                    self.marca(ui.ctx()).cabecalho(ui, VERSAO);
-                    if let Some((de, nome)) = &est.em_sessao {
-                        self.alerta_de_acesso(ui, *de, nome, &est.encerrar);
-                    }
-                    if ui.available_width() >= 800.0 {
-                        ui.spacing_mut().item_spacing.x = BLOCO;
-                        ui.columns(2, |col| {
-                            for c in col.iter_mut() {
-                                bloco(c);
-                                c.spacing_mut().item_spacing.x = 8.0;
-                            }
-                            self.cartao_acessar(&mut col[0], aviso, tentativa);
-                            self.cartao_este_pc(&mut col[1], &est);
-                        });
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                    } else {
-                        centro(ui, tema::FORMULARIO, |ui| {
-                            bloco(ui);
-                            self.cartao_acessar(ui, aviso, tentativa);
-                            ui.add_space(BLOCO - 8.0);
-                            self.cartao_este_pc(ui, &est);
-                        });
-                    }
-                    ui.scope(|ui| {
-                        bloco(ui);
-                        self.conexoes_salvas(ui, tentativa == Tentativa::Conectando);
-                    });
-                    ui.scope(|ui| {
-                        bloco(ui);
-                        self.rodape(ui);
-                    });
+                ui.spacing_mut().item_spacing.y = BLOCO;
+                if let Some((de, nome)) = &est.em_sessao {
+                    self.alerta_de_acesso(ui, *de, nome, &est.encerrar);
+                }
+                if !larga {
+                    cartao(ui, |ui| self.este_pc(ui, &est));
+                }
+                self.cartao_acessar(ui, aviso, tentativa, larga);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    self.conexoes_salvas(ui, tentativa == Tentativa::Conectando);
                 });
+            });
+        });
+    }
+
+    fn barra_de_cima(&mut self, ui: &mut egui::Ui, larga: bool) {
+        tema::linha(ui, |ui| {
+            self.marca(ui.ctx()).logo(ui, 34.0);
+            let direita = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(direita, |ui| {
+                let escuro = tema::escuro();
+                let (nome, dica) = match (escuro, larga) {
+                    (true, true) => ("Modo claro", "Usar as cores claras"),
+                    (true, false) => ("Claro", "Usar as cores claras"),
+                    (false, true) => ("Modo escuro", "Usar as cores escuras"),
+                    (false, false) => ("Escuro", "Usar as cores escuras"),
+                };
+                let modo = secundario(nome).descricao(dica);
+                if ui.add(modo).on_hover_text(dica).clicked() {
+                    tema::define_escuro(ui.ctx(), !escuro);
+                }
+                let config = secundario("Configurações").marcado(self.configuracoes);
+                if ui.add(config).clicked() {
+                    self.configuracoes = !self.configuracoes;
+                }
             });
         });
     }
@@ -741,12 +770,13 @@ impl AppSilli {
         nome: &str,
         encerrar: &std::sync::atomic::AtomicBool,
     ) {
-        tema::cartao().fill(tema::MANTEIGA).show(ui, |ui| {
+        let cores = tema::cor();
+        tema::cartao().fill(cores.destaque).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
             tema::estado(
                 ui,
-                tema::CONECTADO,
+                cores.texto,
                 format!("{nome} ({de}) está acessando este PC agora"),
             );
             ui.horizontal_wrapped(|ui| {
@@ -759,63 +789,84 @@ impl AppSilli {
         });
     }
 
-    fn cartao_acessar(&mut self, ui: &mut egui::Ui, aviso: &str, tentativa: Tentativa) {
+    /// O código deste PC e como ele recebe acesso.
+    fn este_pc(&mut self, ui: &mut egui::Ui, est: &EstadoAnfitriao) {
+        ui.label(rotulo("Código deste PC"));
+        let codigo = (est.codigo > 0).then(|| formata_codigo(est.codigo));
+        ui.label(tema::numero(codigo.as_deref().unwrap_or("…")));
+        let agora = ui.input(|i| i.time);
+        if let Some(codigo) = codigo {
+            let copiado = agora < self.copiado_ate;
+            let nome = if copiado { "Copiado" } else { "Copiar código" };
+            let botao = secundario(nome).descricao("Copiar o código deste PC");
+            if ui.add(botao).clicked() {
+                ui.ctx().copy_text(codigo);
+                self.copiado_ate = agora + 2.0;
+            }
+            if copiado {
+                ui.ctx().request_repaint_after(Duration::from_millis(500));
+            }
+        }
+        ui.add_space(8.0);
+        paragrafo(
+            ui,
+            texto(if est.senha_configurada {
+                "Protegido por senha."
+            } else {
+                "Cada acesso precisa ser aceito aqui."
+            }),
+        );
+        if !est.situacao.is_empty() {
+            paragrafo(ui, rotulo(frase(&est.situacao)));
+        }
+        if !est.audio_status.is_empty() {
+            paragrafo(ui, rotulo(&est.audio_status));
+        }
+        if ui.add(secundario("Senha e acesso")).clicked() {
+            self.configuracoes = true;
+        }
+    }
+
+    fn cartao_acessar(&mut self, ui: &mut egui::Ui, aviso: &str, tentativa: Tentativa, larga: bool) {
         let conectando = tentativa == Tentativa::Conectando;
         let senha_errada =
             tentativa == Tentativa::Falhou && aviso == aperto::texto_resposta(aperto::SENHA_ERRADA);
         cartao(ui, |ui| {
-            paragrafo(ui, titulo("Acessar outra tela"));
+            ui.label(titulo("Acessar outra tela"));
             let codigo = le_codigo(&self.campo_codigo);
-            let mut enter = false;
-            ui.add_enabled_ui(!conectando, |ui| {
-                let erro = (self.codigo_conferido && codigo.is_none())
-                    .then_some("Digite os 9 números que aparecem no silli do outro PC.");
-                let editor = egui::TextEdit::singleline(&mut self.campo_codigo)
-                    .hint_text("123 456 789")
-                    .desired_width(f32::INFINITY);
-                let r1 = tema::campo(ui, "Código do dispositivo", editor, erro);
-                if r1.changed() && codigo.is_none() {
-                    // Enquanto a pessoa digita, ainda não é erro.
-                    self.codigo_conferido = false;
-                }
-                if r1.lost_focus() {
-                    self.codigo_conferido = !self.campo_codigo.trim().is_empty();
-                }
-                let erro = senha_errada.then_some("Senha incorreta. Confira e digite de novo.");
-                let editor = egui::TextEdit::singleline(&mut self.campo_senha)
-                    .password(true)
-                    .hint_text("Em branco: pedir para aceitarem")
-                    .desired_width(f32::INFINITY);
-                let r2 = tema::campo(ui, "Senha (opcional)", editor, erro);
-                tema::marcador(ui, &mut self.lembrar_senha, "Lembrar a senha neste PC")
-                    .on_hover_text(
-                    "Protegida pelo Windows (DPAPI): só o seu usuário, neste PC, consegue usar.",
-                );
-                enter = (r1.lost_focus() || r2.lost_focus())
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            });
-            let largura = ui.available_width();
-            if conectando {
-                ui.add_enabled(false, principal("Conectando…").largura(largura));
-                if ui.add(secundario("Cancelar").largura(largura)).clicked() {
-                    let _ = self.tx_cmd.send(Cmd::Encerrar);
-                }
+            if larga {
+                // Os dois campos e o botão numa linha; o botão fica na altura dos campos.
+                let livre = ui.available_width() - 132.0 - 2.0 * 12.0;
+                let campo = (livre / 2.0).clamp(200.0, 340.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let enter = self.campos_de_acesso(ui, Some(campo), conectando, senha_errada);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.label(rotulo(" "));
+                        ui.horizontal(|ui| {
+                            self.botoes_de_acesso(ui, codigo, enter, conectando, None)
+                        });
+                    });
+                });
+                ui.add_enabled_ui(!conectando, |ui| self.lembrar(ui));
             } else {
-                let botao = principal("Conectar").largura(largura);
-                let clicou = ui.add_enabled(codigo.is_some(), botao).clicked();
-                if let Some(codigo) = codigo.filter(|_| clicou || enter) {
-                    let senha = self.campo_senha.trim().to_string();
-                    self.conecta(codigo, senha, self.lembrar_senha);
-                }
+                let enter = self.campos_de_acesso(ui, None, conectando, senha_errada);
+                let largura = ui.available_width();
+                self.botoes_de_acesso(ui, codigo, enter, conectando, Some(largura));
             }
+            let largura = (!larga).then(|| ui.available_width());
             match tentativa {
                 Tentativa::Interrompida => {
-                    tema::estado(ui, tema::ERRO, "Conexão interrompida");
+                    tema::estado(ui, tema::cor().erro, "Conexão interrompida");
                     paragrafo(
                         ui,
                         texto("O outro PC parou de responder. Confira a internet dos dois lados."),
                     );
-                    let botao = secundario("Tentar novamente").largura(largura);
+                    let mut botao = secundario("Tentar novamente");
+                    if let Some(l) = largura {
+                        botao = botao.largura(l);
+                    }
                     if self.ultima_conexao.is_some() && ui.add(botao).clicked() {
                         if let Some((codigo, senha, lembrar)) = self.ultima_conexao.clone() {
                             self.conecta(codigo, senha, lembrar);
@@ -824,7 +875,7 @@ impl AppSilli {
                 }
                 // A senha errada já aparece no campo.
                 Tentativa::Falhou if !senha_errada => {
-                    tema::estado(ui, tema::ERRO, frase(aviso));
+                    tema::estado(ui, tema::cor().erro, frase(aviso));
                 }
                 Tentativa::Falhou => {}
                 _ if !aviso.is_empty() => paragrafo(ui, texto(frase(aviso))),
@@ -833,82 +884,94 @@ impl AppSilli {
         });
     }
 
-    fn cartao_este_pc(&mut self, ui: &mut egui::Ui, est: &EstadoAnfitriao) {
-        cartao(ui, |ui| {
-            paragrafo(ui, titulo("Este PC"));
-            ui.label(rotulo("Código deste PC"));
-            ui.label(titulo(if est.codigo > 0 {
-                formata_codigo(est.codigo)
-            } else {
-                "…".into()
-            }));
-            paragrafo(
-                ui,
-                texto(if est.senha_configurada {
-                    "Protegido por senha."
-                } else {
-                    "Cada acesso precisa ser aceito aqui."
-                }),
-            );
-            if !est.situacao.is_empty() {
-                paragrafo(ui, rotulo(frase(&est.situacao)));
+    /// Código, senha e "lembrar". `largura`: cada campo numa coluna desse tamanho (lado a lado).
+    /// Devolve se a pessoa apertou Enter num dos campos.
+    fn campos_de_acesso(
+        &mut self,
+        ui: &mut egui::Ui,
+        largura: Option<f32>,
+        conectando: bool,
+        senha_errada: bool,
+    ) -> bool {
+        fn coluna<R>(
+            ui: &mut egui::Ui,
+            largura: Option<f32>,
+            f: impl FnOnce(&mut egui::Ui) -> R,
+        ) -> R {
+            match largura {
+                Some(l) => {
+                    ui.vertical(|ui| {
+                        ui.set_width(l);
+                        f(ui)
+                    })
+                    .inner
+                }
+                None => f(ui),
             }
-            if !est.audio_status.is_empty() {
-                paragrafo(ui, rotulo(&est.audio_status));
+        }
+        let codigo = le_codigo(&self.campo_codigo);
+        let mut enter = false;
+        ui.add_enabled_ui(!conectando, |ui| {
+            let erro = (self.codigo_conferido && codigo.is_none())
+                .then_some("Digite os 9 números que aparecem no silli do outro PC.");
+            let r1 = coluna(ui, largura, |ui| {
+                let editor = egui::TextEdit::singleline(&mut self.campo_codigo)
+                    .hint_text("123 456 789")
+                    .desired_width(f32::INFINITY);
+                tema::campo(ui, "Código do dispositivo", editor, erro)
+            });
+            if r1.changed() && codigo.is_none() {
+                // Enquanto a pessoa digita, ainda não é erro.
+                self.codigo_conferido = false;
             }
-            let botao = secundario("Opções de acesso").marcado(self.opcoes_abertas);
-            if ui.add(botao).clicked() {
-                self.opcoes_abertas = !self.opcoes_abertas;
+            if r1.lost_focus() {
+                self.codigo_conferido = !self.campo_codigo.trim().is_empty();
             }
-            if self.opcoes_abertas {
-                self.opcoes_de_acesso(ui, est.senha_configurada);
+            let erro = senha_errada.then_some("Senha incorreta. Confira e digite de novo.");
+            let r2 = coluna(ui, largura, |ui| {
+                let editor = egui::TextEdit::singleline(&mut self.campo_senha)
+                    .password(true)
+                    .hint_text("Em branco: pedir para aceitarem")
+                    .desired_width(f32::INFINITY);
+                tema::campo(ui, "Senha (opcional)", editor, erro)
+            });
+            if largura.is_none() {
+                self.lembrar(ui);
             }
+            enter = (r1.lost_focus() || r2.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
         });
+        enter
     }
 
-    fn opcoes_de_acesso(&mut self, ui: &mut egui::Ui, senha_configurada: bool) {
-        let mut salvar = None;
-        let mut clipboard_sync = self.clipboard_sync;
-        ui.add_space(8.0);
-        ui.label(subtitulo("Senha deste PC"));
-        if self.cfg.senha.is_empty() {
-            paragrafo(ui, texto("Sem senha fixa: cada pedido precisa ser aceito."));
-        } else {
-            tema::marcador(ui, &mut self.mostrar_senha_atual, "Mostrar a senha atual");
-            if self.mostrar_senha_atual {
-                paragrafo(ui, texto(&self.cfg.senha));
-            }
-        }
-        let editor = egui::TextEdit::singleline(&mut self.nova_senha_acesso)
-            .password(true)
-            .desired_width(f32::INFINITY);
-        tema::campo(ui, "Nova senha (12 caracteres ou mais)", editor, None);
-        ui.horizontal_wrapped(|ui| {
-            let tem = !self.nova_senha_acesso.trim().is_empty();
-            if ui.add_enabled(tem, secundario("Salvar senha")).clicked() {
-                salvar = Some(self.nova_senha_acesso.clone());
-            }
-            let remover = secundario("Remover senha e exigir aceite");
-            if senha_configurada && ui.add(remover).clicked() {
-                salvar = Some(String::new());
-            }
-        });
-        if !self.aviso_opcoes.is_empty() {
-            paragrafo(ui, texto(&self.aviso_opcoes));
-        }
-        ui.add_space(8.0);
-        ui.label(subtitulo("Texto copiado"));
-        tema::marcador(ui, &mut clipboard_sync, "Sincronizar durante a sessão").on_hover_text(
-            "Só envia texto com a sessão cifrada. Ative nos dois PCs; arquivos vão pela janela Arquivos.",
+    fn lembrar(&mut self, ui: &mut egui::Ui) {
+        tema::marcador(ui, &mut self.lembrar_senha, "Lembrar a senha neste PC").on_hover_text(
+            "Protegida pelo Windows (DPAPI): só o seu usuário, neste PC, consegue usar.",
         );
-        if !self.clipboard_status.is_empty() {
-            paragrafo(ui, rotulo(&self.clipboard_status));
-        }
-        if clipboard_sync != self.clipboard_sync {
-            self.define_sync_clipboard(clipboard_sync);
-        }
-        if let Some(nova) = salvar {
-            self.configura_senha_acesso(&nova);
+    }
+
+    /// Conectar ou, durante a tentativa, "Conectando…" e Cancelar. `largura`: botões empilhados.
+    fn botoes_de_acesso(
+        &mut self,
+        ui: &mut egui::Ui,
+        codigo: Option<u32>,
+        enter: bool,
+        conectando: bool,
+        largura: Option<f32>,
+    ) {
+        let tamanho = |b: tema::Botao| b.largura(largura.unwrap_or(132.0));
+        if conectando {
+            ui.add_enabled(false, tamanho(principal("Conectando…")));
+            if ui.add(tamanho(secundario("Cancelar"))).clicked() {
+                let _ = self.tx_cmd.send(Cmd::Encerrar);
+            }
+        } else {
+            let botao = tamanho(principal("Conectar"));
+            let clicou = ui.add_enabled(codigo.is_some(), botao).clicked();
+            if let Some(codigo) = codigo.filter(|_| clicou || enter) {
+                let senha = self.campo_senha.trim().to_string();
+                self.conecta(codigo, senha, self.lembrar_senha);
+            }
         }
     }
 
@@ -947,36 +1010,142 @@ impl AppSilli {
         }
     }
 
-    fn rodape(&mut self, ui: &mut egui::Ui) {
-        ui.label(subtitulo("Atualizações"));
-        ui.horizontal_wrapped(|ui| self.opcoes_atualizacao(ui));
-        ui.add_space(8.0);
-        for s in [
-            "Na sessão: Ctrl+Alt+Enter = tela cheia · Ctrl+Alt+M = monitor · Ctrl+Alt+L = capturar ou soltar o mouse",
-            "Sessões criptografadas (X25519 + ChaCha20-Poly1305) · acessos registrados neste PC",
-        ] {
-            paragrafo(ui, rotulo(s));
-        }
-        if !self.fecha_minimiza {
-            return;
-        }
-        paragrafo(
-            ui,
-            rotulo("Fechar a janela só minimiza: o silli continua recebendo acesso."),
-        );
-        let sair = secundario("Sair do silli (este PC fica inacessível)");
-        if ui.add(sair).clicked() {
-            let parou = if servico::instalado() {
-                servico::para(false)
-            } else {
-                Ok(())
-            };
-            if let Err(e) = parou {
-                self.c.aviso(format!("não conseguiu parar o serviço: {e}"));
-            } else {
-                self.sair = true;
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    // ------------------------------------------------------------ configurações
+
+    /// Tudo que não é do dia a dia: cores, senha deste PC, texto copiado, atualizações e atalhos.
+    fn configuracoes(&mut self, ui: &mut egui::Ui, est: &EstadoAnfitriao) {
+        ui.spacing_mut().item_spacing.y = BLOCO;
+        tema::linha(ui, |ui| {
+            if ui.add(secundario("Voltar")).on_hover_text("Esc").clicked() {
+                self.configuracoes = false;
             }
+            ui.add_space(4.0);
+            ui.label(titulo("Configurações"));
+        });
+        fn secao(ui: &mut egui::Ui, nome: &str, f: impl FnOnce(&mut egui::Ui)) {
+            cartao(ui, |ui| {
+                ui.label(subtitulo(nome));
+                f(ui);
+            });
+        }
+        secao(ui, "Aparência", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let escuro = tema::escuro();
+                if ui.add(secundario("Escuro").marcado(escuro)).clicked() && !escuro {
+                    tema::define_escuro(ui.ctx(), true);
+                }
+                if ui.add(secundario("Claro").marcado(!escuro)).clicked() && escuro {
+                    tema::define_escuro(ui.ctx(), false);
+                }
+            });
+        });
+        secao(ui, "Acesso a este PC", |ui| {
+            self.senha_deste_pc(ui, est.senha_configurada)
+        });
+        let mut clipboard_sync = self.clipboard_sync;
+        secao(ui, "Texto copiado", |ui| {
+            tema::marcador(ui, &mut clipboard_sync, "Sincronizar durante a sessão").on_hover_text(
+                "Só envia texto com a sessão cifrada. Ative nos dois PCs; arquivos vão pela janela Arquivos.",
+            );
+            if !self.clipboard_status.is_empty() {
+                paragrafo(ui, rotulo(&self.clipboard_status));
+            }
+        });
+        if clipboard_sync != self.clipboard_sync {
+            self.define_sync_clipboard(clipboard_sync);
+        }
+        secao(ui, "Atualizações", |ui| {
+            paragrafo(ui, rotulo(VERSAO));
+            self.opcoes_atualizacao(ui);
+        });
+        secao(ui, "Atalhos na sessão", |ui| {
+            egui::Grid::new("atalhos")
+                .num_columns(2)
+                .spacing([24.0, 6.0])
+                .show(ui, |ui| {
+                    for (tecla, faz) in [
+                        ("Ctrl+Alt+Enter", "Tela cheia"),
+                        ("Ctrl+Alt+M", "Próximo monitor"),
+                        ("Ctrl+Alt+L", "Capturar ou soltar o mouse"),
+                    ] {
+                        ui.label(subtitulo(tecla));
+                        ui.label(texto(faz));
+                        ui.end_row();
+                    }
+                });
+        });
+        secao(ui, "Segurança", |ui| {
+            paragrafo(
+                ui,
+                texto("As sessões são criptografadas (X25519 + ChaCha20-Poly1305)."),
+            );
+            paragrafo(ui, texto("Os acessos ficam registrados neste PC."));
+        });
+        if self.fecha_minimiza {
+            let mut sair = false;
+            secao(ui, "Fechar o silli", |ui| {
+                paragrafo(
+                    ui,
+                    texto("Fechar a janela só minimiza: o silli continua recebendo acesso."),
+                );
+                sair = ui
+                    .add(secundario("Sair do silli (este PC fica inacessível)"))
+                    .clicked();
+            });
+            if sair {
+                let ctx = ui.ctx().clone();
+                self.sai_do_silli(&ctx);
+            }
+        }
+    }
+
+    fn senha_deste_pc(&mut self, ui: &mut egui::Ui, senha_configurada: bool) {
+        let mut salvar = None;
+        if self.cfg.senha.is_empty() {
+            paragrafo(ui, texto("Sem senha fixa: cada pedido precisa ser aceito aqui."));
+        } else {
+            paragrafo(ui, texto("Com a senha, o acesso entra sem pedir aceite."));
+            tema::marcador(ui, &mut self.mostrar_senha_atual, "Mostrar a senha atual");
+            if self.mostrar_senha_atual {
+                paragrafo(ui, subtitulo(&self.cfg.senha));
+            }
+        }
+        let editor = egui::TextEdit::singleline(&mut self.nova_senha_acesso)
+            .password(true)
+            .desired_width(f32::INFINITY);
+        ui.scope(|ui| {
+            ui.set_max_width(tema::FORMULARIO);
+            tema::campo(ui, "Nova senha (12 caracteres ou mais)", editor, None);
+        });
+        ui.horizontal_wrapped(|ui| {
+            let tem = !self.nova_senha_acesso.trim().is_empty();
+            if ui.add_enabled(tem, secundario("Salvar senha")).clicked() {
+                salvar = Some(self.nova_senha_acesso.clone());
+            }
+            let remover = secundario("Remover senha e exigir aceite");
+            if senha_configurada && ui.add(remover).clicked() {
+                salvar = Some(String::new());
+            }
+        });
+        if !self.aviso_opcoes.is_empty() {
+            paragrafo(ui, texto(&self.aviso_opcoes));
+        }
+        if let Some(nova) = salvar {
+            self.configura_senha_acesso(&nova);
+        }
+    }
+
+    fn sai_do_silli(&mut self, ctx: &egui::Context) {
+        let parou = if servico::instalado() {
+            servico::para(false)
+        } else {
+            Ok(())
+        };
+        if let Err(e) = parou {
+            self.c.aviso(format!("não conseguiu parar o serviço: {e}"));
+        } else {
+            self.sair = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
 }
