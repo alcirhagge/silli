@@ -72,7 +72,7 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 21";
+const TITULO_APP: &str = "silli 0.1.0 - Build 22";
 const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}21";
 
 fn main() -> ExitCode {

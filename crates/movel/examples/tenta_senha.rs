@@ -23,13 +23,22 @@ fn main() {
     loop {
         let e = m.estado();
         if e.fase == Fase::Conectado {
-            println!("ACEITOU em {:.1} s por {} — encerrando já", inicio.elapsed().as_secs_f64(), e.caminho);
+            println!(
+                "ACEITOU em {:.1} s por {} — encerrando já",
+                inicio.elapsed().as_secs_f64(),
+                e.caminho
+            );
             m.encerra();
             std::thread::sleep(Duration::from_millis(500));
             return;
         }
         if e.fase == Fase::Fim {
-            println!("fim em {:.1} s: {:?} · {}", inicio.elapsed().as_secs_f64(), e.motivo, e.aviso);
+            println!(
+                "fim em {:.1} s: {:?} · {}",
+                inicio.elapsed().as_secs_f64(),
+                e.motivo,
+                e.aviso
+            );
             if e.motivo == Motivo::SenhaErrada {
                 println!("(o PC conferiu e recusou a senha)");
             }
