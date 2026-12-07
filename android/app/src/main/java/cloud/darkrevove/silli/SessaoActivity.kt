@@ -27,9 +27,9 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 
@@ -48,7 +48,6 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     private val teclado = Teclado(::evento)
     private lateinit var tela: TelaRemota
-    private lateinit var barra: View
     private lateinit var painel: LinearLayout
     private lateinit var paginaTeclas: FrameLayout
     private lateinit var topoTeclas: LinearLayout
@@ -63,16 +62,20 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var espera: TextView
     private lateinit var medidas: TextView
     private lateinit var conectadoA: TextView
-    private lateinit var rodape: LinearLayout
-    private lateinit var fixa: LinearLayout
-    private lateinit var acoes: View
+    private lateinit var resumo: TextView
     private lateinit var botaoMonitor: Visual.Botao
-    private lateinit var botaoModo: Visual.Botao
+    private lateinit var botaoTouchpad: Visual.Botao
+    private lateinit var botaoDireto: Visual.Botao
+    private lateinit var botaoDeitada: Visual.Botao
+    private lateinit var botaoGira: Visual.Botao
     private lateinit var botaoQualidade: Visual.Botao
     private lateinit var botaoSom: Visual.Botao
     private lateinit var botaoTexto: Visual.Botao
-    private lateinit var botaoBarra: View
-    private lateinit var raiz: View
+
+    /** Menu da sessão: lingueta na borda direita e a gaveta que ela abre (véu + painel). */
+    private lateinit var lingueta: Visual.Lingueta
+    private lateinit var gaveta: FrameLayout
+    private lateinit var lateral: ScrollView
 
     /** Modo gamer: o controle na tela (null = desligado), a camada dele e o aviso do PC. */
     private var manete: Manete? = null
@@ -112,6 +115,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 Toast.makeText(this@SessaoActivity, e.recado, Toast.LENGTH_LONG).show()
             }
             medidas.text = "${e.nomePc} · ${e.medidas}"
+            if (menuAberto()) resumo.text = e.medidas
             val nome = "Conectado a ${e.nomePc}"
             if (!conectadoA.text.endsWith(nome)) Visual.estado(conectadoA, Visual.CONECTADO, nome)
             if (e.fase == Nativo.CONECTADO && pediuQualidade == 0L) pedeQualidade()
@@ -274,7 +278,11 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     /** Voltou de outro app: se copiou algo lá, manda agora (o aviso do Android só vale com o app na frente). */
     override fun onWindowFocusChanged(foco: Boolean) {
         super.onWindowFocusChanged(foco)
-        if (foco) mandaCopia()
+        if (foco) {
+            mandaCopia()
+            // Diálogo, menu ou outro app podem ter trazido as barras do Android de volta.
+            telaCheia(!tecladoNoAndroidAntigo())
+        }
     }
 
     override fun onCreate(salvo: Bundle?) {
@@ -288,6 +296,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         monta()
+        window.decorView.setBackgroundColor(Color.BLACK)
+        telaCheia(true)
+        aplicaGiro()
         Nativo.ouvir(sessao, somLigado())
         Nativo.texto(sessao, textoLigado())
         teclado.aoMudar = {
@@ -316,20 +327,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 medidas,
                 FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START),
             )
-            // Redondo, no canto: some com a barra para a imagem ficar inteira.
-            val mostrar = botao("☰") {
-                barra.visibility = if (barra.visibility == View.GONE) View.VISIBLE else View.GONE
-            }
-            mostrar.setPadding(0, 0, 0, 0)
-            mostrar.contentDescription = "Mostrar ou esconder a barra"
-            botaoBarra = mostrar
             val m = Visual.dp(context, 8)
-            val lado = Visual.dp(context, Visual.ALTURA)
-            addView(
-                mostrar,
-                FrameLayout.LayoutParams(lado, lado, Gravity.TOP or Gravity.END)
-                    .apply { setMargins(m, m, m, m) },
-            )
             avisoGamer = Visual.rotulo(context, "").apply {
                 background = Visual.faixa(context)
                 gravity = Gravity.CENTER
@@ -347,16 +345,77 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 )
             }
             addView(camadaGamer, MATCH_PARENT, MATCH_PARENT)
+            lingueta = Visual.Lingueta(
+                context,
+                prefs.getFloat("lingueta", 0.3f),
+                ::abreMenu,
+            ) { prefs.edit().putFloat("lingueta", it).apply() }
+            addView(
+                lingueta,
+                FrameLayout.LayoutParams(Visual.dp(context, 40), Visual.dp(context, 88), Gravity.TOP or Gravity.END),
+            )
+            gaveta = FrameLayout(context).apply {
+                setBackgroundColor(Visual.VEU)
+                visibility = View.GONE
+                setOnClickListener { fechaMenu() }
+            }
+            addView(gaveta, MATCH_PARENT, MATCH_PARENT)
         }
+
+        montaMenu()
+        montaPainel()
+        painel.setBackgroundColor(Visual.CREME)
+        val raiz = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.BLACK)
+            addView(area, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
+            addView(painel, MATCH_PARENT, WRAP_CONTENT)
+        }
+        Visual.respeitaBarras(raiz)
+        setContentView(raiz)
+        tela.requestFocus()
+        val vezes = prefs.getInt("dica_lingueta", 0)
+        if (vezes < 3) {
+            prefs.edit().putInt("dica_lingueta", vezes + 1).apply()
+            Toast.makeText(this, "Menu da sessão: toque ou puxe a lingueta na borda direita.", Toast.LENGTH_LONG)
+                .show()
+        }
+    }
+
+    // ------------------------------------------------------------------ menu da sessão
+
+    /**
+     * Gaveta da direita, de cima para baixo: PC conectado e medidas; mouse (touchpad ou toque
+     * direto); ações; monitor e qualidade; tela (deitada ou girando); som, texto e medidas;
+     * ajuda e encerrar.
+     */
+    private fun montaMenu() {
+        val ctx = this
+        val vao = Visual.dp(ctx, 8)
+        conectadoA = Visual.subtitulo(ctx, "").apply {
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        resumo = Visual.rotulo(ctx, "")
+        val fechar = Visual.tecla(ctx, "✕") { fechaMenu() }.apply {
+            isFocusable = false
+            contentDescription = "Fechar o menu"
+        }
+        val topo = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(conectadoA, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            addView(fechar, LinearLayout.LayoutParams(Visual.dp(ctx, Visual.ALTURA), Visual.dp(ctx, Visual.ALTURA)))
+        }
+
+        botaoTouchpad = opcao("Touchpad") { mudaModo(true) }
+        botaoDireto = opcao("Toque direto") { mudaModo(false) }
+        mostraModo()
+        botaoDeitada = opcao("Deitada") { mudaGiro(false) }
+        botaoGira = opcao("Gira com o celular") { mudaGiro(true) }
+        mostraGiro()
 
         botaoMonitor = botao("Monitor 1") { escolheMonitor(it) }.apply { seta = true }
         botaoMonitor.visibility = View.GONE
-        botaoModo = botao("") {
-            tela.touchpad = !tela.touchpad
-            prefs.edit().putBoolean("touchpad", tela.touchpad).apply()
-            mostraModo()
-        }
-        mostraModo()
         qualidade = prefs.getInt(chaveQualidade(), 0).coerceIn(Nativo.QUALIDADES.indices)
         botaoQualidade = botao("") { escolheQualidade(it) }.apply { seta = true }
         mostraQualidade()
@@ -364,67 +423,151 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         mostraSom()
         botaoTexto = botao("Texto copiado") { alternaTexto() }.apply { interruptor = true }
         mostraTexto()
-        val botaoMedidas = botao("Medidas") {}
+        val botaoMedidas = botao("Medidas na tela") {}
         botaoMedidas.interruptor = true
         botaoMedidas.setOnClickListener {
             medidas.visibility = if (medidas.visibility == View.GONE) View.VISIBLE else View.GONE
             botaoMedidas.marcado = medidas.visibility == View.VISIBLE
         }
-        acoes = linha(
-            botao("Teclado") { abreTeclas() },
-            botao("Modo gamer") { entraGamer() },
-            botao("Botão direito") { tela.cliqueDireito() },
-            botaoModo,
-            botaoSom,
-            botaoTexto,
-            botaoMonitor,
-            botaoQualidade,
-            botao("Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
-            botaoMedidas,
-            botao("Ajuda") { ajuda() },
+        val acoes = Visual.grade(
+            ctx,
+            listOf(
+                botao("Teclado") { fechaMenu(); abreTeclas() },
+                botao("Botão direito") { fechaMenu(); tela.cliqueDireito() },
+                botao("Modo gamer") { fechaMenu(); entraGamer() },
+                botao("Ctrl+Alt+Del") { fechaMenu(); evento(Nativo.CTRL_ALT_DEL, 0, 0) },
+            ),
+            2,
+            Visual.ALTURA,
         )
-        conectadoA = Visual.texto(this, "").apply {
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        val encerrar = Visual.principal(this, "Encerrar sessão") { sai() }
-        encerrar.isFocusable = false
-        fixa = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            val p = Visual.dp(context, 8)
-            setPadding(p, p, p, 0)
-            addView(conectadoA, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            addView(
-                encerrar,
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = p },
-            )
-        }
-        rodape = LinearLayout(this)
-        montaPainel()
+        val encerrar = Visual.principal(ctx, "Encerrar sessão") { sai() }.apply { isFocusable = false }
 
-        barra = LinearLayout(this).apply {
+        val coluna = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            addView(painel, MATCH_PARENT, WRAP_CONTENT)
-            addView(rodape, MATCH_PARENT, WRAP_CONTENT)
+            val p = Visual.dp(ctx, 16)
+            setPadding(p, p, p, p)
+            Visual.solta(this)
         }
-        arrumaRodape(resources.configuration)
-        val raiz = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Visual.CREME)
-            addView(area, LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f))
-            addView(barra, MATCH_PARENT, WRAP_CONTENT)
+        fun poe(v: View, antes: Int = vao) = coluna.addView(
+            v,
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                if (coluna.childCount > 0) topMargin = antes
+            },
+        )
+        fun secao(nome: String) = poe(Visual.rotulo(ctx, nome).apply {
+            if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+        }, 3 * vao)
+        poe(topo)
+        poe(resumo, 0)
+        secao("Mouse")
+        poe(Visual.grade(ctx, listOf(botaoTouchpad, botaoDireto), 2))
+        secao("Ações")
+        poe(acoes)
+        secao("Imagem")
+        poe(botaoMonitor)
+        poe(botaoQualidade)
+        poe(Visual.grade(ctx, listOf(botaoDeitada, botaoGira), 2))
+        secao("Opções")
+        poe(botaoSom)
+        poe(botaoTexto)
+        poe(botaoMedidas)
+        poe(botao("Ajuda") { ajuda() }, 3 * vao)
+        poe(encerrar)
+
+        lateral = ScrollView(ctx).apply {
+            background = Visual.gaveta(ctx)
+            isClickable = true // tocar no painel não fecha a gaveta
+            isVerticalScrollBarEnabled = false
+            addView(coluna)
         }
-        Visual.respeitaBarras(raiz)
-        this.raiz = raiz
-        setContentView(raiz)
+        gaveta.addView(lateral, FrameLayout.LayoutParams(larguraMenu(), MATCH_PARENT, Gravity.END))
+    }
+
+    /** Escolha de um par (ex.: Touchpad / Toque direto): marcada = ameixa. */
+    private fun opcao(nome: String, toque: () -> Unit) = Visual.tecla(this, nome) { toque() }.apply {
+        isFocusable = false
+        ellipsize = TextUtils.TruncateAt.END
+    }
+
+    private fun larguraMenu(): Int {
+        val tela = resources.displayMetrics.widthPixels
+        return minOf(Visual.dp(this, 360), tela - Visual.dp(this, 48))
+    }
+
+    private fun menuAberto() = gaveta.visibility == View.VISIBLE
+
+    private fun abreMenu() {
+        if (menuAberto() || manete != null) return
+        if (painel.visibility == View.VISIBLE) fechaTeclas()
+        tela.soltaTudo()
+        resumo.text = Nativo.le(sessao)?.medidas ?: ""
+        lateral.layoutParams = (lateral.layoutParams as FrameLayout.LayoutParams).apply { width = larguraMenu() }
+        gaveta.visibility = View.VISIBLE
+        lingueta.visibility = View.INVISIBLE
+        if (!Visual.movimentoReduzido()) {
+            gaveta.alpha = 0f
+            gaveta.animate().alpha(1f).setDuration(160).start()
+            lateral.translationX = larguraMenu().toFloat()
+            lateral.animate().translationX(0f).setDuration(200).start()
+        }
+    }
+
+    private fun fechaMenu() {
+        if (!menuAberto()) return
+        gaveta.animate().cancel()
+        lateral.animate().cancel()
+        gaveta.alpha = 1f
+        lateral.translationX = 0f
+        gaveta.visibility = View.GONE
+        if (manete == null) lingueta.visibility = View.VISIBLE
         tela.requestFocus()
     }
+
+    private fun mudaModo(touchpad: Boolean) {
+        tela.touchpad = touchpad
+        prefs.edit().putBoolean("touchpad", touchpad).apply()
+        mostraModo()
+    }
+
+    private fun mostraModo() {
+        botaoTouchpad.marcado = tela.touchpad
+        botaoDireto.marcado = !tela.touchpad
+    }
+
+    /** Deitada (padrão: a tela do PC é larga) ou girando com o celular. */
+    private fun giraSozinha() = prefs.getBoolean("gira", false)
+
+    private fun mudaGiro(gira: Boolean) {
+        prefs.edit().putBoolean("gira", gira).apply()
+        mostraGiro()
+        aplicaGiro()
+    }
+
+    private fun mostraGiro() {
+        botaoDeitada.marcado = !giraSozinha()
+        botaoGira.marcado = giraSozinha()
+    }
+
+    private fun aplicaGiro() {
+        requestedOrientation = if (giraSozinha()) {
+            ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    /**
+     * Antes do Android 11, o teclado do celular não empurra a tela quando as barras estão
+     * escondidas: com o painel de teclas aberto, elas voltam.
+     */
+    private fun tecladoNoAndroidAntigo() = Build.VERSION.SDK_INT < 30 && painel.visibility == View.VISIBLE
 
     // ------------------------------------------------------------------ modo gamer
 
     /** O celular vira um controle de Xbox: deitado, tela cheia, controle por cima da imagem. */
     private fun entraGamer() {
         if (manete != null) return
+        fechaMenu()
         if (painel.visibility == View.VISIBLE) fechaTeclas()
         tela.soltaTudo()
         val m = Manete(
@@ -435,13 +578,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         manete = m
         camadaGamer.addView(m, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         camadaGamer.visibility = View.VISIBLE
-        barra.visibility = View.GONE
-        botaoBarra.visibility = View.GONE
+        lingueta.visibility = View.GONE
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        // O recorte da câmera (fora da tela, no fundo da janela) fica preto como a imagem.
-        raiz.setBackgroundColor(Color.BLACK)
-        window.decorView.setBackgroundColor(Color.BLACK)
-        telaCheia(true)
         gamerDesde = SystemClock.elapsedRealtime()
         controleVisto = -1
         Nativo.controle(sessao, true)
@@ -456,12 +594,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         manete = null
         camadaGamer.visibility = View.GONE
         avisoGamer.visibility = View.GONE
-        barra.visibility = View.VISIBLE
-        botaoBarra.visibility = View.VISIBLE
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        raiz.setBackgroundColor(Visual.CREME)
-        window.decorView.setBackgroundColor(Visual.CREME)
-        telaCheia(false)
+        lingueta.visibility = View.VISIBLE
+        aplicaGiro()
     }
 
     private fun avisaGamer(texto: String, ms: Long) {
@@ -748,63 +882,27 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     private fun abreTeclas() {
         painel.visibility = View.VISIBLE
-        rodape.visibility = View.GONE
+        if (tecladoNoAndroidAntigo()) telaCheia(false)
         mostraTecladoSistema(true)
     }
 
     private fun fechaTeclas() {
         mostraTecladoSistema(false)
         painel.visibility = View.GONE
-        rodape.visibility = View.VISIBLE
+        telaCheia(true)
     }
 
     /** Sem foco: o teclado físico continua indo para o PC. */
     private fun botao(nome: String, toque: (View) -> Unit) =
         Visual.secundario(this, nome, toque).apply { isFocusable = false }
 
-    /** Em pé, duas linhas; deitado, uma só, para sobrar altura para a imagem. */
-    private fun arrumaRodape(c: Configuration) {
-        val deitado = c.orientation == Configuration.ORIENTATION_LANDSCAPE
-        rodape.removeAllViews()
-        rodape.orientation = if (deitado) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-        rodape.gravity = Gravity.CENTER_VERTICAL
-        fixa.setPadding(fixa.paddingLeft, fixa.paddingLeft, fixa.paddingRight, 0)
-        if (deitado) {
-            fixa.setPadding(fixa.paddingLeft, 0, fixa.paddingRight, 0)
-            val largura = Visual.dp(this, 330)
-            rodape.addView(acoes, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-            rodape.addView(fixa, LinearLayout.LayoutParams(largura, WRAP_CONTENT))
-        } else {
-            rodape.addView(fixa, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-            rodape.addView(acoes, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
-        }
-    }
-
     override fun onConfigurationChanged(nova: Configuration) {
         super.onConfigurationChanged(nova)
-        arrumaRodape(nova)
+        if (menuAberto()) {
+            lateral.layoutParams = (lateral.layoutParams as FrameLayout.LayoutParams).apply { width = larguraMenu() }
+        }
         arrumaPainel()
         mostraPagina(pagina)
-    }
-
-    private fun linha(vararg botoes: View) = HorizontalScrollView(this).apply {
-        isHorizontalScrollBarEnabled = false
-        val m = Visual.dp(context, 4)
-        val dentro = LinearLayout(context)
-        dentro.setPadding(m, m, m, m)
-        botoes.forEach { b ->
-            dentro.addView(
-                b,
-                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
-                    setMargins(m, m, m, m)
-                },
-            )
-        }
-        addView(dentro)
-    }
-
-    private fun mostraModo() {
-        botaoModo.text = if (tela.touchpad) "Modo: touchpad" else "Modo: toque direto"
     }
 
     private fun escolheMonitor(ancora: View) {
@@ -827,6 +925,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             "• Tocar, tocar de novo e arrastar: arrastar ou selecionar\n" +
             "• 2 dedos arrastando: rolar a página\n" +
             "• Pinça: zoom\n\n" +
+            "Menu: toque na lingueta da borda direita ou puxe-a para a esquerda. " +
+            "Arraste a lingueta para cima ou para baixo para mudá-la de lugar.\n\n" +
             "Touchpad: o dedo empurra o cursor.\n" +
             "Toque direto: o clique vai onde você tocar.\n\n" +
             "Teclado: abre o teclado do celular e as teclas do PC (setas, F1 a F12 e " +
@@ -851,6 +951,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     override fun onBackPressed() {
         when {
             manete != null -> saiGamer()
+            menuAberto() -> fechaMenu()
             painel.visibility == View.VISIBLE -> fechaTeclas()
             else -> sai()
         }

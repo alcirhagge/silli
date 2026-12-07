@@ -11,12 +11,17 @@ import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -313,10 +318,11 @@ object Visual {
      * Grade de teclas do mesmo tamanho (44 dp de altura, larguras iguais), [colunas] por linha,
      * com 6 dp entre elas. Uma linha incompleta fica com o mesmo tamanho de tecla das outras.
      */
-    fun grade(ctx: Context, teclas: List<View>, colunas: Int) = LinearLayout(ctx).apply {
+    fun grade(ctx: Context, teclas: List<View>, colunas: Int, alturaDp: Int = ALTURA_TECLA) =
+        LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        val vao = dp(ctx, 6)
-        val altura = dp(ctx, ALTURA_TECLA)
+        val vao = dp(ctx, if (alturaDp == ALTURA_TECLA) 6 else 8)
+        val altura = dp(ctx, alturaDp)
         teclas.chunked(colunas).forEachIndexed { i, pedaco ->
             val linha = LinearLayout(ctx)
             pedaco.forEachIndexed { j, t ->
@@ -403,6 +409,135 @@ object Visual {
     fun faixa(ctx: Context): Drawable = Moldura(ctx, RAIO_CARTAO, 0).apply {
         fundo = MANTEIGA
         borda = Color.TRANSPARENT
+    }
+
+    /** Véu sobre a imagem atrás da gaveta: ameixa a 32%, como atrás do diálogo. */
+    const val VEU = 0x52380F32
+
+    /**
+     * Gaveta que sai da borda direita: creme, cantos de 16 dp do lado de dentro e borda ameixa
+     * de 2 dp só no lado de dentro (as outras ficam fora da tela).
+     */
+    fun gaveta(ctx: Context): Drawable {
+        val r = dp(ctx, RAIO_CARTAO).toFloat()
+        val b = dp(ctx, 2)
+        val forma = GradientDrawable().apply {
+            cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
+            setColor(CREME)
+            setStroke(b, AMEIXA)
+        }
+        return InsetDrawable(forma, 0, -b, -b, -b)
+    }
+
+    /**
+     * Lingueta presa na borda direita da imagem: tocar ou puxar para a esquerda abre o menu da
+     * sessão; arrastar para cima ou para baixo muda o lugar dela (guardado em [lugar], 0 a 1).
+     * A área de toque (40 × 88 dp) é maior que o desenho (24 × 64 dp).
+     */
+    @SuppressLint("ViewConstructor")
+    class Lingueta(
+        ctx: Context,
+        var lugar: Float,
+        private val abre: () -> Unit,
+        private val mudou: (Float) -> Unit,
+    ) : View(ctx) {
+        private val um = ctx.resources.displayMetrics.density
+        private val folga = ViewConfiguration.get(ctx).scaledTouchSlop
+        private val pincel = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val seta = Path()
+        private val caixa = RectF()
+        private var x0 = 0f
+        private var y0 = 0f
+        private var base = 0f
+
+        /** 0 = ainda não sabe, 1 = mudando de lugar, 2 = puxou (já abriu). */
+        private var gesto = 0
+
+        init {
+            contentDescription = "Abrir o menu da sessão"
+            isClickable = true
+            isFocusable = false
+            setOnClickListener { abre() }
+        }
+
+        private fun alcance() = ((parent as? View)?.height ?: 0) - height
+
+        private fun poe() {
+            translationY = (lugar * alcance()).coerceAtLeast(0f)
+        }
+
+        override fun onLayout(mudou: Boolean, l: Int, t: Int, r: Int, b: Int) {
+            super.onLayout(mudou, l, t, r, b)
+            poe()
+            // O gesto de voltar do Android não rouba o toque da lingueta.
+            if (Build.VERSION.SDK_INT >= 29) systemGestureExclusionRects = listOf(Rect(0, 0, width, height))
+        }
+
+        override fun onDraw(c: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val r = 12 * um
+            caixa.set(w - 24 * um, (h - 64 * um) / 2, w + r, (h + 64 * um) / 2)
+            pincel.style = Paint.Style.FILL
+            pincel.color = if (isPressed) AMEIXA else 0xE6380F32.toInt()
+            c.drawRoundRect(caixa, r, r, pincel)
+            pincel.style = Paint.Style.STROKE
+            pincel.strokeWidth = 1.5f * um
+            pincel.color = 0x99FFF9E8.toInt()
+            c.drawRoundRect(caixa, r, r, pincel)
+            // Seta para a esquerda: "puxe para cá".
+            val cx = caixa.left + 12 * um
+            val cy = h / 2
+            pincel.strokeWidth = 2.5f * um
+            pincel.strokeCap = Paint.Cap.ROUND
+            pincel.strokeJoin = Paint.Join.ROUND
+            pincel.color = CREME
+            seta.reset()
+            seta.moveTo(cx + 3 * um, cy - 7 * um)
+            seta.lineTo(cx - 3 * um, cy)
+            seta.lineTo(cx + 3 * um, cy + 7 * um)
+            c.drawPath(seta, pincel)
+        }
+
+        @SuppressLint("ClickableViewAccessibility")
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    x0 = e.rawX
+                    y0 = e.rawY
+                    base = translationY
+                    gesto = 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - x0
+                    val dy = e.rawY - y0
+                    if (gesto == 0) {
+                        if (-dx > folga * 2 && -dx > kotlin.math.abs(dy)) {
+                            gesto = 2
+                            isPressed = false
+                            abre()
+                        } else if (kotlin.math.abs(dy) > folga) {
+                            gesto = 1
+                            isPressed = true
+                        }
+                    }
+                    if (gesto == 1) {
+                        val a = alcance()
+                        translationY = (base + dy).coerceIn(0f, a.toFloat().coerceAtLeast(0f))
+                        if (a > 0) lugar = translationY / a
+                        invalidate()
+                    }
+                    if (gesto != 0) return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (gesto != 0) {
+                    isPressed = false
+                    if (gesto == 1) mudou(lugar)
+                    invalidate()
+                    return true
+                }
+            }
+            return super.onTouchEvent(e)
+        }
     }
 
     /** O anel de foco passa um pouco da borda de quem o desenha. */
