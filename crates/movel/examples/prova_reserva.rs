@@ -6,6 +6,10 @@
 //!   prova_reserva <ip:porta do ponto> --pc <código>
 //!     Confere se um Silli de verdade chega pelo ponto: espera o desafio de autenticação e para.
 //!     Não manda senha nem pedido de acesso e ignora qualquer caminho direto.
+//!
+//!   prova_reserva <ip:porta do ponto> --calado
+//!     PC simulado que se registra mas não atende a chamada: o ponto tem que avisar o celular, e
+//!     a mensagem final tem que mandar conferir o PC (não a rede).
 
 use silli_movel::motor::{Fase, Motor, Pedido};
 use silli_movel::redes::SubRedes;
@@ -19,6 +23,9 @@ use std::time::{Duration, Instant};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let ponto: SocketAddr = a[0].parse().expect("ip:porta do ponto");
+    if a.get(1).is_some_and(|x| x == "--calado") {
+        return pc_calado(ponto);
+    }
     if a.get(1).is_some_and(|x| x == "--pc") {
         return pc_de_verdade(ponto, silli_ponto::le_codigo(&a[2]).expect("código"));
     }
@@ -129,4 +136,36 @@ fn pc_de_verdade(ponto: SocketAddr, codigo: u32) {
     }
     println!("o desafio não chegou pelo ponto");
     std::process::exit(1);
+}
+
+fn pc_calado(ponto: SocketAddr) {
+    let codigo = 100_000_000 + u32::from_le_bytes(aleatorio()) % 900_000_000;
+    let op = Opcoes {
+        codigo,
+        calado: true,
+        ..Opcoes::default()
+    };
+    let _sim = Simulador::registrado(op, ponto, true).expect("registro no ponto");
+    let inicio = Instant::now();
+    let m = Motor::conecta(Pedido {
+        codigo,
+        senha: "abcd-efgh".into(),
+        nome: "prova do PC calado".into(),
+        pontos: vec![ponto.to_string()],
+        redes: SubRedes::default(),
+    })
+    .unwrap();
+    let mut visto = String::new();
+    while m.estado().fase != Fase::Fim {
+        let aviso = m.estado().aviso;
+        if aviso != visto {
+            println!("{:5.1} s  {aviso}", inicio.elapsed().as_secs_f64());
+            visto = aviso;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let fim = m.estado().aviso;
+    println!("{:5.1} s  FIM: {fim}", inicio.elapsed().as_secs_f64());
+    assert_eq!(fim, silli_movel::motor::falha_ao_abrir(false, true));
+    println!("ok: o ponto avisou que o PC não respondeu");
 }

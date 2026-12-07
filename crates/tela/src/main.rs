@@ -72,8 +72,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 22";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}21";
+const TITULO_APP: &str = "silli 0.1.0 - Build 23";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}23";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -667,6 +667,19 @@ fn thread_decodificadora(
     }
 }
 
+/// Por que a conexão não abriu, do jeito que quem está tentando entende e sabe o que fazer.
+fn falha_ao_abrir(sem_candidatos: bool, pc_calado: bool) -> &'static str {
+    if sem_candidatos {
+        "o ponto de encontro não respondeu à consulta (confira a internet deste PC)"
+    } else if pc_calado {
+        "o PC foi achado, mas não respondeu à chamada. Confira se ele está ligado, com internet e \
+         com o silli aberto (se estiver, feche e abra o silli lá) e tente de novo"
+    } else {
+        "o PC respondeu, mas a conexão não abriu por esta rede (NAT ou firewall). Tente de outra \
+         rede, como o roteador do celular"
+    }
+}
+
 struct Pendente {
     codigo: u32,
     senha: String,
@@ -682,6 +695,8 @@ struct Pendente {
     lembrar: bool,
     /// Nome do PC acessado (veio assinado no desafio) — vai pros recentes.
     nome_pc: Option<String>,
+    /// O ponto de encontro avisou que o PC não respondeu à chamada (`PC_CALADO`).
+    calado: bool,
 }
 
 struct BuscaLan {
@@ -806,6 +821,7 @@ fn thread_rede(
                         cache: None,
                         lembrar,
                         nome_pc: None,
+                        calado: false,
                     });
                 }
                 Cmd::Encerrar => {
@@ -935,11 +951,7 @@ fn thread_rede(
                 && rx.sessao.is_none()
                 && p.desde.elapsed() > Duration::from_secs(12)
             {
-                let motivo = if p.candidatos.is_empty() {
-                    "o ponto de encontro não respondeu à consulta"
-                } else {
-                    "PC encontrado, mas a conexão direta não abriu (NAT ou Firewall)"
-                };
+                let motivo = falha_ao_abrir(p.candidatos.is_empty(), p.calado);
                 c.aviso(format!("{}: {motivo}", formata_codigo(p.codigo)));
                 registro::conexao(&format!(
                     "pedido {} expirou: {motivo}; candidatos {:?}",
@@ -957,6 +969,19 @@ fn thread_rede(
         })? {
             match ev {
                 EventoRx::Externo(de, b) if pontos.contains(&de) => match Msg::le(&b) {
+                    Some(Msg::Situacao { pedido, situacao })
+                        if situacao == silli_ponto::PC_CALADO
+                            && pendente.as_ref().is_some_and(|p| {
+                                p.local.is_none() && p.pedido == pedido && rx.sessao.is_none()
+                            }) =>
+                    {
+                        let p = pendente.as_mut().unwrap();
+                        p.calado = true;
+                        registro::conexao(&format!(
+                            "pedido {pedido}: o ponto avisou que o PC não respondeu à chamada"
+                        ));
+                        c.aviso("o PC foi achado, mas ainda não respondeu… (esperando mais um pouco)");
+                    }
                     Some(Msg::Encontrado {
                         pedido,
                         situacao,
@@ -1529,6 +1554,8 @@ struct AppSilli {
     campo_senha: String,
     nova_senha_acesso: String,
     mostrar_senha_atual: bool,
+    /// O último aviso de senha foi conferido relendo o que ficou gravado (verde) ou é um erro.
+    senha_conferida: bool,
     aviso_opcoes: String,
     conexoes: conexoes::Conexoes,
     marca: Option<tema::Marca>,
@@ -1643,6 +1670,7 @@ impl AppSilli {
             campo_senha: String::new(),
             nova_senha_acesso: String::new(),
             mostrar_senha_atual: false,
+            senha_conferida: false,
             aviso_opcoes: String::new(),
             conexoes,
             marca: None,
@@ -2021,6 +2049,7 @@ impl AppSilli {
     }
 
     fn configura_senha_acesso(&mut self, valor: &str) {
+        self.senha_conferida = false;
         let nova = valor.trim().to_string();
         if !nova.is_empty() && nova.chars().count() < 12 {
             self.aviso_opcoes =
@@ -2037,7 +2066,8 @@ impl AppSilli {
             let mut cfg = self.cfg.clone();
             cfg.senha = nova.clone();
             cfg.salva()
-        };
+        }
+        .and_then(|()| config::confere_senha_gravada(&nova));
         match resultado {
             Ok(()) => {
                 self.cfg.senha = nova.clone();
@@ -2049,10 +2079,14 @@ impl AppSilli {
                 }
                 self.nova_senha_acesso.clear();
                 self.mostrar_senha_atual = false;
+                self.senha_conferida = true;
                 self.aviso_opcoes = if nova.is_empty() {
-                    "Senha removida. Cada pedido precisará ser aceito neste PC.".into()
+                    "Senha removida e conferida. Cada pedido precisará ser aceito neste PC.".into()
                 } else {
-                    "Senha de acesso atualizada.".into()
+                    let n = nova.chars().count();
+                    format!(
+                        "Senha salva e conferida ({n} caracteres). Quem acessar este PC usa ela a partir de agora."
+                    )
                 };
             }
             Err(e) => self.aviso_opcoes = format!("Não foi possível salvar a senha: {e}"),
@@ -2393,6 +2427,17 @@ mod testes_tentativa {
 mod testes_tela {
     use super::*;
 
+    /// O número do build aparece em três lugares; o da atualização manda (Build 22 saiu com
+    /// "Build 21" em Configurações porque um deles ficou para trás).
+    #[test]
+    fn titulo_e_configuracoes_mostram_o_build_da_atualizacao() {
+        let b = atualizador::BUILD_ATUAL;
+        assert!(TITULO_APP.ends_with(&format!("Build {b}")), "{TITULO_APP}");
+        assert!(VERSAO.ends_with(&format!("Build\u{a0}{b}")), "{VERSAO}");
+        let v = env!("CARGO_PKG_VERSION");
+        assert!(TITULO_APP.contains(v) && VERSAO.contains(v));
+    }
+
     /// Tira fotos da tela inicial e da barra da sessão com dados inventados. A janela fica fora dos
     /// monitores e sem foco; `APPDATA` aponta para a pasta das fotos, então nada real é lido ou mudado:
     /// $env:SILLI_TESTE_FOTOS='pasta'; cargo test -p silli fotos_da_tela -- --ignored
@@ -2458,7 +2503,7 @@ mod testes_tela {
         fn ctx(app: &AppSilli) -> &egui::Context {
             app.c.ctx.get().unwrap()
         }
-        const CENAS: [(&str, [f32; 2], Muda); 19] = [
+        const CENAS: [(&str, [f32; 2], Muda); 23] = [
             ("inicial-1280", [1280.0, 760.0], |_| {}),
             ("inicial-1920", [1920.0, 1040.0], |_| {}),
             ("claro-1280", [1280.0, 760.0], |a| tema::define_escuro(ctx(a), false)),
@@ -2531,6 +2576,27 @@ mod testes_tela {
                 a.conexoes = conexoes::Conexoes::default();
             }),
             ("vitrine-claro", [1280.0, 720.0], |a| tema::define_escuro(ctx(a), false)),
+            // Alguém errou a senha deste PC: o aviso na coluna e, travado, o desbloqueio.
+            ("senhas-erradas-1280", [1280.0, 760.0], |a| {
+                tema::define_escuro(ctx(a), true);
+                let mut e = a.estado.lock().unwrap();
+                let agora = std::time::Instant::now();
+                e.falhas.lock().unwrap().extend([agora; 3]);
+                e.ultima_falha = "murilo @ NOTE".into();
+            }),
+            ("bloqueado-360", [360.0, 1000.0], |a| {
+                let e = a.estado.lock().unwrap();
+                e.falhas.lock().unwrap().extend([std::time::Instant::now(); 2]);
+            }),
+            ("config-nao-salva-1280", [1280.0, 1300.0], |a| {
+                a.configuracoes = true;
+                a.nova_senha_acesso = "murilo12345678".into();
+            }),
+            ("config-salva-1280", [1280.0, 1300.0], |a| {
+                a.nova_senha_acesso.clear();
+                a.senha_conferida = true;
+                a.aviso_opcoes = "Senha salva e conferida (14 caracteres). Quem acessar este PC usa ela a partir de agora.".into();
+            }),
         ];
 
         struct Fotografo {

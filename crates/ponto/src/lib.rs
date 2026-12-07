@@ -11,6 +11,8 @@
 //! A chave pública (Ed25519) deixa quem vê conferir que está falando com o PC certo: o PC acessado
 //! assina o aperto de mão, e ninguém no meio do caminho consegue imitar.
 //!   ponto       → CHAMADA(código, pedido, candidatos de quem vê)            pro PC acessado
+//!   ponto       → SITUACAO(pedido, PC_CALADO)   pra quem vê, se o PC não respondeu à chamada
+//!                 (versões antigas ignoram: tipo desconhecido)
 //!
 //! Candidatos = endereços locais (rede interna, tentados primeiro) + o endereço público que o ponto viu
 //! + o próprio ponto (caminho reserva).
@@ -33,6 +35,7 @@ pub const CHAMADA: u8 = 5;
 const PROCURA_LAN: u8 = 6;
 const ENCONTRADO_LAN: u8 = 7;
 const CHAMADA_LAN: u8 = 8;
+pub const SITUACAO: u8 = 9;
 
 pub const OK: u8 = 0;
 /// REGISTRADO: o código já pertence a outro PC (outro "dono").
@@ -41,6 +44,8 @@ pub const EM_USO: u8 = 1;
 pub const NAO_ENCONTRADO: u8 = 2;
 /// ENCONTRADO: procurou demais em pouco tempo (proteção contra adivinhar códigos).
 pub const LIMITE: u8 = 3;
+/// SITUACAO: o PC foi achado, mas não respondeu à chamada (nenhum OLA chegou pelo ponto).
+pub const PC_CALADO: u8 = 4;
 
 const MAX_CANDIDATOS: usize = 8;
 
@@ -71,6 +76,11 @@ pub enum Msg {
         codigo: u32,
         pedido: u32,
         candidatos: Vec<SocketAddrV4>,
+    },
+    /// Notícia do ponto sobre um pedido em andamento (ex.: `PC_CALADO`).
+    Situacao {
+        pedido: u32,
+        situacao: u8,
     },
     ProcuraLan {
         codigo: u32,
@@ -192,6 +202,11 @@ impl Msg {
                 v.extend_from_slice(&codigo.to_le_bytes());
                 v.extend_from_slice(&pedido.to_le_bytes());
             }
+            Msg::Situacao { pedido, situacao } => {
+                v[3] = SITUACAO;
+                v.extend_from_slice(&pedido.to_le_bytes());
+                v.push(*situacao);
+            }
             Msg::EncontradoLan {
                 codigo,
                 pedido,
@@ -250,6 +265,10 @@ impl Msg {
                 codigo: l.u32()?,
                 pedido: l.u32()?,
                 chave: l.bytes(32)?.try_into().ok()?,
+            },
+            SITUACAO if b.len() == 9 => Msg::Situacao {
+                pedido: l.u32()?,
+                situacao: l.u8()?,
             },
             _ => return None,
         })
@@ -315,6 +334,10 @@ mod testes {
                 situacao: OK,
                 chave: [5; 32],
                 candidatos: vec![a("10.0.0.1:1")],
+            },
+            Msg::Situacao {
+                pedido: 0xDEAD_BEEF,
+                situacao: PC_CALADO,
             },
             Msg::Chamada {
                 codigo: 1,

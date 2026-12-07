@@ -206,7 +206,7 @@ impl<'a> Reader<'a> {
     }
 }
 fn snapshot(e: &EstadoAnfitriao) -> Vec<u8> {
-    let mut out = b"SIP6".to_vec();
+    let mut out = b"SIP7".to_vec();
     out.extend_from_slice(&e.codigo.to_le_bytes());
     out.push(e.senha_configurada as u8);
     string(&mut out, &e.situacao);
@@ -249,12 +249,15 @@ fn snapshot(e: &EstadoAnfitriao) -> Vec<u8> {
     for p in extensoes {
         packet(&mut out, p);
     }
+    let tentativas = anfitriao::tentativas_recentes(&e.falhas).min(255) as u8;
+    out.push(tentativas);
+    string(&mut out, &e.ultima_falha.chars().take(128).collect::<String>());
     out
 }
 fn decode(bytes: &[u8]) -> Option<EstadoAnfitriao> {
     let mut r = Reader(bytes);
     let versao = r.take(4)?;
-    if versao != b"SIP3" && versao != b"SIP4" && versao != b"SIP5" && versao != b"SIP6" {
+    if ![&b"SIP3"[..], b"SIP4", b"SIP5", b"SIP6", b"SIP7"].contains(&versao) {
         return None;
     }
     let codigo = u32::from_le_bytes(r.take(4)?.try_into().ok()?);
@@ -288,7 +291,7 @@ fn decode(bytes: &[u8]) -> Option<EstadoAnfitriao> {
             nome: r.text()?,
         });
     }
-    if versao == b"SIP4" || versao == b"SIP5" || versao == b"SIP6" {
+    if versao != b"SIP3" {
         let n = r.take(1)?[0] as usize;
         if n > if versao == b"SIP5" { 6 } else { 8 } {
             return None;
@@ -311,21 +314,30 @@ fn decode(bytes: &[u8]) -> Option<EstadoAnfitriao> {
             });
         }
     }
-    if versao == b"SIP5" || versao == b"SIP6" {
+    if versao != b"SIP3" && versao != b"SIP4" {
         let n = r.take(1)?[0] as usize;
-        if n > if versao == b"SIP6" { 7 } else { 4 } {
+        if n > if versao == b"SIP5" { 4 } else { 7 } {
             return None;
         }
         for _ in 0..n {
             let p = r.packet()?;
-            if if versao == b"SIP6" {
-                !crate::social::eh_extensao(&p)
-            } else {
+            if if versao == b"SIP5" {
                 crate::transferencia::le(&p).is_none()
+            } else {
+                !crate::social::eh_extensao(&p)
             } {
                 return None;
             }
             e.extensoes.push_back(p);
+        }
+    }
+    if versao == b"SIP7" {
+        let n = r.take(1)?[0] as usize;
+        let agora = std::time::Instant::now();
+        *e.falhas.lock().ok()? = std::iter::repeat_n(agora, n).collect();
+        e.ultima_falha = r.text()?;
+        if e.ultima_falha.chars().count() > 128 || e.ultima_falha.chars().any(char::is_control) {
+            return None;
         }
     }
     if !r.0.is_empty() {
@@ -391,6 +403,7 @@ fn handle(bytes: &[u8], e: &mut EstadoAnfitriao) -> Option<Vec<u8>> {
             }
             e.extensoes_saida.push_back(rest.to_vec());
         }
+        [8] => anfitriao::desbloqueia(e),
         [6, n] if *n <= 7 => {
             for _ in 0..*n {
                 e.extensoes.pop_front();
@@ -448,15 +461,19 @@ pub fn espelha(estado: Arc<Mutex<EstadoAnfitriao>>) {
         let mut missed = 0;
         let mut pending = std::collections::VecDeque::new();
         loop {
-            let (stop, decision, mensagens, extensoes_saida) = {
+            let (stop, decision, mensagens, extensoes_saida, desbloquear) = {
                 let mut e = estado.lock().unwrap();
                 (
                     e.encerrar.swap(false, Ordering::Relaxed),
                     e.decisao.take(),
                     std::mem::take(&mut e.chat_saida),
                     std::mem::take(&mut e.extensoes_saida),
+                    std::mem::take(&mut e.desbloquear),
                 )
             };
+            if desbloquear {
+                pending.push_back(vec![8]);
+            }
             if stop {
                 pending.push_back(vec![1]);
             }
@@ -515,6 +532,10 @@ pub fn espelha(estado: Arc<Mutex<EstadoAnfitriao>>) {
                 e.em_sessao = fresh.em_sessao;
                 e.pedido = fresh.pedido;
                 e.chat = fresh.chat;
+                e.ultima_falha = fresh.ultima_falha;
+                if let (Ok(mut local), Ok(novas)) = (e.falhas.lock(), fresh.falhas.lock()) {
+                    *local = novas.clone();
+                }
                 // Do not replace packets that the UI has not consumed yet. IPC snapshots may
                 // repeat a packet until op 6 reaches the service; dedupe that small overlap.
                 for p in fresh.extensoes {
@@ -590,6 +611,37 @@ pub fn define_senha(senha: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ipc_leva_senhas_erradas_e_desbloqueia_pelo_servico() {
+        let mut e = EstadoAnfitriao {
+            codigo: 123456789,
+            senha: "segredo-que-nao-sai".into(),
+            senha_configurada: true,
+            ultima_falha: "fulano @ NOTE".into(),
+            ..Default::default()
+        };
+        e.falhas
+            .lock()
+            .unwrap()
+            .extend(std::iter::repeat_n(std::time::Instant::now(), 5));
+        let foto = snapshot(&e);
+        assert!(!foto.windows(19).any(|j| j == b"segredo-que-nao-sai"));
+        let lido = decode(&foto).unwrap();
+        assert_eq!(anfitriao::tentativas_recentes(&lido.falhas), 5);
+        assert_eq!(lido.ultima_falha, "fulano @ NOTE");
+        // a janela pede pra desbloquear (op 8): o agente zera e a resposta já mostra zero
+        let resposta = handle(&[8], &mut e).unwrap();
+        assert_eq!(anfitriao::tentativas_recentes(&e.falhas), 0);
+        let lido = decode(&resposta).unwrap();
+        assert_eq!(anfitriao::tentativas_recentes(&lido.falhas), 0);
+        assert!(lido.ultima_falha.is_empty());
+        // nome com controle vindo pelo pipe é recusado
+        let mut torto = foto.clone();
+        let fim = torto.len() - 1;
+        torto[fim] = 10;
+        assert!(decode(&torto).is_none());
+    }
+
     #[test]
     fn ipc_valida_comandos_e_preserva_pedido_sem_aceite_automatico() {
         let mut e = EstadoAnfitriao {

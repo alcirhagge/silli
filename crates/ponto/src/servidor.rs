@@ -30,7 +30,8 @@ fn agora() -> String {
 
 /// `publico` = endereço deste servidor visto de fora. Sem ele, não oferece o caminho reserva.
 pub fn roda(sock: UdpSocket, publico: Option<SocketAddrV4>) -> std::io::Result<()> {
-    sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // Curto para avisar a tempo quem vê quando o PC não responde (`Retransmissor::calados`).
+    sock.set_read_timeout(Some(Duration::from_secs(1)))?;
     println!(
         "{} silli-ponto ouvindo UDP {}; caminho reserva: {}",
         agora(),
@@ -45,6 +46,10 @@ pub fn roda(sock: UdpSocket, publico: Option<SocketAddrV4>) -> std::io::Result<(
     let mut buf = [0u8; 2048];
 
     loop {
+        for (quem_ve, pedido) in reserva.calados(Instant::now()) {
+            let situacao = crate::PC_CALADO;
+            let _ = sock.send_to(&Msg::Situacao { pedido, situacao }.bytes(), quem_ve);
+        }
         for aviso in reserva.avisos.drain(..) {
             println!("{} {aviso}", agora());
         }

@@ -359,15 +359,28 @@ pub fn sessao(
 
 /// Tentativas de senha erradas (pra bloquear quem tenta adivinhar).
 pub type Falhas = Arc<Mutex<VecDeque<Instant>>>;
-const MAX_FALHAS: usize = 5;
-const JANELA_FALHAS: Duration = Duration::from_secs(600);
+pub const MAX_FALHAS: usize = 5;
+pub const JANELA_FALHAS: Duration = Duration::from_secs(600);
 
-fn bloqueado(f: &Falhas) -> bool {
-    let mut f = f.lock().unwrap();
+/// Senhas erradas nos últimos 10 min (as mais velhas saem da conta).
+pub fn tentativas_recentes(f: &Falhas) -> usize {
+    let Ok(mut f) = f.lock() else { return 0 };
     while f.front().is_some_and(|t| t.elapsed() > JANELA_FALHAS) {
         f.pop_front();
     }
-    f.len() >= MAX_FALHAS
+    f.len()
+}
+
+fn bloqueado(f: &Falhas) -> bool {
+    tentativas_recentes(f) >= MAX_FALHAS
+}
+
+/// Quem está diante do PC libera o acesso por senha na hora (a contagem zera).
+pub fn desbloqueia(e: &mut EstadoAnfitriao) {
+    if let Ok(mut f) = e.falhas.lock() {
+        f.clear();
+    }
+    e.ultima_falha.clear();
 }
 
 fn manda_resposta(em: &mut Emissor, r: u8) {
@@ -423,6 +436,9 @@ pub fn aperto_de_mao(
             }
             if !d.confere_senha(&pedido, senha) {
                 falhas.lock().unwrap().push_back(Instant::now());
+                if let Ok(mut e) = estado.lock() {
+                    e.ultima_falha = nome.clone();
+                }
                 manda_resposta(em, aperto::SENHA_ERRADA);
                 registro::anota(par, &nome, "senha", "senha errada");
                 return Ok(None);
@@ -522,6 +538,12 @@ pub struct EstadoAnfitriao {
     pub decisao: Option<(u64, bool)>,
     /// A janela pediu pra encerrar o acesso em andamento.
     pub encerrar: Arc<AtomicBool>,
+    /// Senhas erradas recentes (bloqueia em `MAX_FALHAS`); a janela mostra e pode zerar.
+    pub falhas: Falhas,
+    /// Nome de quem errou a senha por último (vazio = ninguém desde o último desbloqueio).
+    pub ultima_falha: String,
+    /// A janela pediu pra desbloquear (só no modo serviço; vai pelo IPC).
+    pub desbloquear: bool,
 }
 
 /// Usa o mapeamento UDP já anunciado ao ponto de encontro para iniciar a sessão.
@@ -591,7 +613,10 @@ pub fn roda(
     let mut oferta: Option<(SocketAddr, u32, Instant)> = None;
     let mut ultima_oferta: Option<Instant> = None;
     let mut sessao_em_andamento: Option<std::thread::JoinHandle<()>> = None;
-    let falhas: Falhas = Arc::default();
+    let falhas: Falhas = estado
+        .lock()
+        .map(|e| e.falhas.clone())
+        .unwrap_or_default();
     let mut buf = [0u8; 1500];
 
     loop {

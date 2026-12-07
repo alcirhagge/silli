@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -53,6 +54,8 @@ class MainActivity : Activity() {
     private lateinit var aviso: TextView
     private lateinit var explica: TextView
     private lateinit var lista: LinearLayout
+    private lateinit var novidade: LinearLayout
+    private lateinit var novidadeTexto: TextView
 
     private val confere = object : Runnable {
         override fun run() {
@@ -97,6 +100,7 @@ class MainActivity : Activity() {
             return
         }
         monta()
+        Atualizacao.confere { mostraNovidade(it) }
         salvo?.let {
             codigo.setText(it.getString("codigo"))
             ultima = it.getLong("ultima")
@@ -188,10 +192,24 @@ class MainActivity : Activity() {
             poe(this, explica, 8)
             poe(this, tentar, 8)
         }
+        novidadeTexto = Visual.texto(this, "")
+        novidade = Visual.cartao(this).apply {
+            visibility = View.GONE
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            poe(this, Visual.subtitulo(context, "Versão nova do app"), 0)
+            poe(this, novidadeTexto, 8)
+            val baixar = Visual.principal(context, "Baixar a versão nova") {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Atualizacao.PAGINA)))
+                }
+            }
+            poe(this, baixar, 16)
+        }
         val coluna = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             Visual.solta(this)
             poe(this, marca, 0)
+            poe(this, novidade, 24)
             poe(this, formulario, 24)
             poe(this, lista, 24)
         }
@@ -216,6 +234,13 @@ class MainActivity : Activity() {
         Visual.respeitaBarras(raiz)
         setContentView(raiz)
         mostra("")
+    }
+
+    /** O site tem um app mais novo: mostra o cartão que leva à página de download. */
+    private fun mostraNovidade(nova: Atualizacao.Nova) {
+        novidadeTexto.text = "A versão ${nova.versao} já está no site. Baixe e instale por cima " +
+            "desta: as conexões salvas continuam."
+        novidade.visibility = View.VISIBLE
     }
 
     /** Aviso comum e controles de acordo com haver ou não uma tentativa em andamento. */

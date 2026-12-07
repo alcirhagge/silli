@@ -40,7 +40,17 @@ pub fn gera_senha() -> String {
     format!("{}-{}", &s[..4], &s[4..])
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Nos testes, a config mora numa pasta temporária (só nesta thread).
+    static PASTA_TESTE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn pasta() -> PathBuf {
+    #[cfg(test)]
+    if let Some(p) = PASTA_TESTE.with(|p| p.borrow().clone()) {
+        return p;
+    }
     if crate::servico::usa_config_sistema() {
         return crate::servico::pasta();
     }
@@ -143,6 +153,19 @@ fn desprotege_segredo(protegida: &[u8]) -> io::Result<Vec<u8>> {
         let bytes = std::slice::from_raw_parts(saida.pbData, saida.cbData as usize).to_vec();
         let _ = LocalFree(Some(HLOCAL(saida.pbData as _)));
         Ok(bytes)
+    }
+}
+
+/// Relê do disco a senha que ficou gravada e confere com a que a pessoa digitou. É o que o
+/// PC acessado vai exigir (o serviço e o app leem este mesmo arquivo).
+pub fn confere_senha_gravada(esperada: &str) -> io::Result<()> {
+    let gravada = Config::carrega_ou_cria()?.senha;
+    if gravada.trim() == esperada.trim() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            "a senha relida do disco não é a que você digitou; tente salvar de novo",
+        ))
     }
 }
 
@@ -295,6 +318,42 @@ mod testes {
         assert!((100_000_000..1_000_000_000).contains(&c));
         assert_eq!(de_hex::<16>(&hex(&[0xAB; 16])), Some([0xAB; 16]));
         assert_eq!(de_hex::<32>(&hex(&[0x0F; 32])), Some([0x0F; 32]));
+    }
+
+    /// O caminho de "Salvar senha" sem serviço: grava, relê do disco, confere, e o aperto de mão
+    /// passa a aceitar a senha nova e recusar a anterior.
+    #[test]
+    fn senha_salva_e_relida_e_a_que_o_pc_exige() {
+        let pasta = std::env::temp_dir().join(format!("silli-teste-senha-{}", gera_codigo()));
+        PASTA_TESTE.with(|p| *p.borrow_mut() = Some(pasta.clone()));
+        let original = Config::carrega_ou_cria().unwrap();
+        assert_eq!(original.senha.len(), 9, "senha sorteada na primeira vez");
+        let nova = "murilo12345678";
+        let mut cfg = original.clone();
+        cfg.senha = nova.into();
+        cfg.salva().unwrap();
+        confere_senha_gravada(nova).unwrap();
+        assert!(confere_senha_gravada(&original.senha).is_err());
+        let relida = Config::carrega_ou_cria().unwrap();
+        assert_eq!(relida.codigo, original.codigo, "o código não muda ao trocar a senha");
+        assert_eq!(relida.senha, nova);
+        let txt = std::fs::read_to_string(pasta.join("config.txt")).unwrap();
+        assert!(!txt.contains(nova), "a senha não fica em texto claro");
+
+        let id = crate::aperto::Identidade::de_semente(relida.identidade);
+        let entra = |digitada: &str| {
+            use crate::aperto::*;
+            let d = desafio(&id, relida.codigo, "pc");
+            let rec = le_desafio(&d.pacote).unwrap();
+            let (p, _) = responde(&rec, Some(id.publica()), relida.codigo, digitada, "x").unwrap();
+            d.confere_senha(&le_pedido(&p).unwrap(), &relida.senha)
+        };
+        assert!(entra(nova));
+        assert!(entra(" murilo12345678 "), "espaço nas pontas não conta");
+        assert!(!entra(&original.senha));
+        assert!(!entra("murilo1234567"));
+        PASTA_TESTE.with(|p| *p.borrow_mut() = None);
+        let _ = std::fs::remove_dir_all(pasta);
     }
 
     #[test]

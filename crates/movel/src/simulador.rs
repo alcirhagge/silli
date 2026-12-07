@@ -32,6 +32,8 @@ pub struct Opcoes {
     pub sem_cifra: bool,
     /// Build 18 ou anterior: ignora a troca de qualidade.
     pub pc_antigo: bool,
+    /// Registra no ponto mas não atende a chamada (sem internet de volta, silli travado).
+    pub calado: bool,
     pub mostra: bool,
 }
 
@@ -50,6 +52,7 @@ impl Default for Opcoes {
             chave_falsa: false,
             sem_cifra: false,
             pc_antigo: false,
+            calado: false,
             mostra: false,
         }
     }
@@ -169,7 +172,7 @@ impl Simulador {
                 else {
                     continue;
                 };
-                if de != ponto || atendidos.contains(&pedido) {
+                if de != ponto || atendidos.contains(&pedido) || op.calado {
                     continue;
                 }
                 atendidos.push(pedido);

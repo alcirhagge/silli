@@ -822,8 +822,58 @@ impl AppSilli {
         if !est.audio_status.is_empty() {
             paragrafo(ui, rotulo(&est.audio_status));
         }
+        self.senhas_erradas(ui, est);
         if ui.add(secundario("Senha e acesso")).clicked() {
             self.configuracoes = true;
+        }
+    }
+
+    /// Alguém errou a senha deste PC: mostra quantas vezes e, se travou, deixa liberar na hora.
+    fn senhas_erradas(&mut self, ui: &mut egui::Ui, est: &EstadoAnfitriao) {
+        let n = anfitriao::tentativas_recentes(&est.falhas);
+        if n == 0 {
+            return;
+        }
+        let cores = tema::cor();
+        let quem = if est.ultima_falha.is_empty() {
+            String::new()
+        } else {
+            format!(" (última: {})", est.ultima_falha)
+        };
+        if n >= anfitriao::MAX_FALHAS {
+            tema::estado(
+                ui,
+                cores.erro,
+                format!("Acesso por senha travado: {n} senhas erradas em 10 minutos{quem}."),
+            );
+            paragrafo(
+                ui,
+                rotulo("Se foi você ou alguém que você conhece, libere aqui. Senão, espere 10 minutos."),
+            );
+        } else {
+            let falta = anfitriao::MAX_FALHAS - n;
+            tema::estado(
+                ui,
+                cores.erro,
+                format!(
+                    "{n} {} errada{} nos últimos 10 minutos{quem}. Com mais {falta}, o acesso por senha trava.",
+                    if n == 1 { "senha" } else { "senhas" },
+                    if n == 1 { "" } else { "s" },
+                ),
+            );
+        }
+        let rotulo_botao = if n >= anfitriao::MAX_FALHAS {
+            "Desbloquear agora"
+        } else {
+            "Zerar tentativas"
+        };
+        if ui.add(secundario(rotulo_botao)).clicked() {
+            if let Ok(mut e) = self.estado.lock() {
+                if servico::instalado() {
+                    e.desbloquear = true;
+                }
+                anfitriao::desbloqueia(&mut e);
+            }
         }
     }
 
@@ -1117,9 +1167,12 @@ impl AppSilli {
             ui.set_max_width(tema::FORMULARIO);
             tema::campo(ui, "Nova senha (12 caracteres ou mais)", editor, None);
         });
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal_wrapped(|ui| {
             let tem = !self.nova_senha_acesso.trim().is_empty();
-            if ui.add_enabled(tem, secundario("Salvar senha")).clicked() {
+            if ui.add_enabled(tem, principal("Salvar senha")).clicked()
+                || (tem && enter && ui.memory(|m| m.focused().is_none()))
+            {
                 salvar = Some(self.nova_senha_acesso.clone());
             }
             let remover = secundario("Remover senha e exigir aceite");
@@ -1127,8 +1180,22 @@ impl AppSilli {
                 salvar = Some(String::new());
             }
         });
-        if !self.aviso_opcoes.is_empty() {
-            paragrafo(ui, texto(&self.aviso_opcoes));
+        let est = self.estado.lock().map(|e| e.clone()).unwrap_or_default();
+        self.senhas_erradas(ui, &est);
+        let cores = tema::cor();
+        if !self.nova_senha_acesso.trim().is_empty() {
+            tema::estado(
+                ui,
+                cores.erro,
+                "Senha nova ainda não salva: o PC continua com a anterior até você clicar em Salvar senha.",
+            );
+        } else if !self.aviso_opcoes.is_empty() {
+            let cor = if self.senha_conferida {
+                cores.conectado
+            } else {
+                cores.erro
+            };
+            tema::estado(ui, cor, &self.aviso_opcoes);
         }
         if let Some(nova) = salvar {
             self.configura_senha_acesso(&nova);

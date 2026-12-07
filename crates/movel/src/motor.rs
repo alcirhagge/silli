@@ -63,6 +63,17 @@ pub enum Motivo {
     Interrompida = 4,
 }
 
+/// Por que a conexão não abriu, do jeito que quem está no celular entende e sabe o que fazer.
+pub fn falha_ao_abrir(sem_candidatos: bool, pc_calado: bool) -> &'static str {
+    if sem_candidatos {
+        "O ponto de encontro não respondeu. Confira a internet do celular."
+    } else if pc_calado {
+        "Achei o PC, mas ele não respondeu. Confira se o PC está ligado, com internet e com o silli aberto (se estiver, feche e abra o silli nele)."
+    } else {
+        "O PC respondeu, mas a conexão não abriu por esta rede. Tente outra (Wi-Fi ou dados móveis)."
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Estado {
     pub fase: Fase,
@@ -313,6 +324,8 @@ fn roda(
     let mut candidatos: Vec<SocketAddr> = Vec::new();
     let mut ultima_sonda: Option<Instant> = None;
     let mut chave_pc: Option<[u8; 32]> = None;
+    // O ponto de encontro avisou que o PC não respondeu à chamada (`PC_CALADO`).
+    let mut pc_calado = false;
     let mut cache: Option<([u8; 16], Vec<u8>)> = None;
     let mut conectado = false;
     let mut chats: VecDeque<u32> = VecDeque::new();
@@ -391,11 +404,7 @@ fn roda(
                 ultima_sonda = Some(agora);
             }
             if passou(desde) > LIMITE_PONTO {
-                return Ok(if candidatos.is_empty() {
-                    "O ponto de encontro não respondeu. Confira a internet do celular.".into()
-                } else {
-                    "Achei o PC, mas a conexão direta não abriu. Tente outra rede (Wi-Fi ou dados móveis).".into()
-                });
+                return Ok(falha_ao_abrir(candidatos.is_empty(), pc_calado).into());
             }
         }
 
@@ -439,6 +448,20 @@ fn roda(
                             }
                             _ => return Ok("Tentativas demais. Espere um minuto.".into()),
                         }
+                    }
+                    Some(Msg::Situacao {
+                        pedido: n,
+                        situacao: silli_ponto::PC_CALADO,
+                    }) if lan.is_none()
+                        && n == pedido
+                        && rx.sessao.is_none()
+                        && pontos.contains(&de) =>
+                    {
+                        pc_calado = true;
+                        c.aviso(
+                            Fase::Procurando,
+                            "Achei o PC, mas ele ainda não respondeu. Esperando mais um pouco…",
+                        );
                     }
                     Some(Msg::EncontradoLan {
                         codigo,
@@ -906,6 +929,34 @@ mod testes {
         let sim = Simulador::registrado(Opcoes::default(), ponto, true).unwrap();
         let e = espera_fim(&Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap());
         assert!(e.aviso.contains("não abriu"), "{}", e.aviso);
+    }
+
+    /// O PC está registrado mas não atende: o ponto avisa e o celular diz pra conferir o PC, não a
+    /// rede (o primeiro usuário de fora, 07/12/2026, viu "tente outra rede" e não era a rede).
+    #[test]
+    fn pc_que_nao_atende_e_explicado_pelo_ponto() {
+        let ponto = ponto_real(true);
+        let op = Opcoes {
+            calado: true,
+            ..Opcoes::default()
+        };
+        let sim = Simulador::registrado(op, ponto, true).unwrap();
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        let t = Instant::now();
+        let mut viu_espera = false;
+        while m.estado().fase != Fase::Fim && t.elapsed() < Duration::from_secs(20) {
+            viu_espera |= m.estado().aviso.contains("ainda não respondeu");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(viu_espera, "o aviso do ponto chega antes de desistir");
+        assert_eq!(espera_fim(&m).aviso, falha_ao_abrir(false, true));
+    }
+
+    #[test]
+    fn sem_resposta_do_pc_sem_aviso_do_ponto_fala_da_rede() {
+        assert!(falha_ao_abrir(false, false).contains("Tente outra"));
+        assert!(falha_ao_abrir(true, false).contains("internet do celular"));
+        assert!(falha_ao_abrir(true, true).contains("internet do celular"), "sem ponto, nada de PC");
     }
 
     #[test]

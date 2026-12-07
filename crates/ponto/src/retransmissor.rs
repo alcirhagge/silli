@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 pub const ESPERA_DIRETA: Duration = Duration::from_secs(2);
 /// O PC tenta por 6 s e quem vê desiste em 12 s.
 const VALIDADE_PEDIDO: Duration = Duration::from_secs(12);
+/// O PC manda OLA a todos os candidatos (o ponto é um deles) assim que recebe a CHAMADA, e repete.
+/// Nada em 4 s: o PC não está respondendo (sem internet agora, ocupado ou o silli travado).
+pub const ESPERA_RESPOSTA_PC: Duration = Duration::from_secs(4);
 /// Numa sessão viva, os dois lados mandam algo pelo menos a cada 1 s.
 const SILENCIO: Duration = Duration::from_secs(10);
 /// Se quem vê parar de responder, o vídeo para logo de gastar a banda do servidor.
@@ -38,6 +41,8 @@ struct Pedido {
     ola: Option<u32>,
     /// OLAs que o PC mandou por aqui (pra saber, se não abrir, de que lado parou).
     olas_do_pc: u32,
+    /// Quem vê já foi avisado de que o PC não respondeu.
+    avisado: bool,
 }
 
 struct Sessao {
@@ -103,8 +108,33 @@ impl Retransmissor {
             criado: agora,
             ola: None,
             olas_do_pc: 0,
+            avisado: false,
         });
         true
+    }
+
+    /// Pedidos em que o PC não mandou nenhum OLA em `ESPERA_RESPOSTA_PC`: (quem vê, pedido),
+    /// uma vez cada. Quem vê troca o "tente outra rede" por "confira o PC".
+    pub fn calados(&mut self, agora: Instant) -> Vec<(SocketAddrV4, u32)> {
+        let mut saida = Vec::new();
+        for p in &mut self.pedidos {
+            let idade = passou(p.criado, agora);
+            if !p.avisado
+                && p.olas_do_pc == 0
+                && idade >= ESPERA_RESPOSTA_PC
+                && idade < VALIDADE_PEDIDO
+            {
+                p.avisado = true;
+                saida.push((p.quem_ve, p.numero));
+            }
+        }
+        for (quem_ve, numero) in &saida {
+            self.avisos.push(format!(
+                "pedido {numero} de {quem_ve}: o PC não respondeu à chamada em {} s; avisando quem vê",
+                ESPERA_RESPOSTA_PC.as_secs()
+            ));
+        }
+        saida
     }
 
     /// Chegou um pacote do transporte. Some(destino) = repassar sem mudar nada.
@@ -472,6 +502,24 @@ mod testes {
             r.pacote(end(20, i), &ola(OLA_RESP, 50), t + s(2.0));
         }
         assert_eq!(r.sessoes.len(), MAX_SESSOES);
+    }
+
+    #[test]
+    fn pc_que_nao_responde_e_avisado_a_quem_ve_uma_vez() {
+        let t = Instant::now();
+        let mut r = Retransmissor::default();
+        assert!(r.oferece(pc(), cel(), 7, t));
+        assert!(r.calados(t + s(3.9)).is_empty(), "ainda dentro do prazo do PC");
+        assert_eq!(r.calados(t + s(4.0)), vec![(cel(), 7)]);
+        assert!(r.calados(t + s(5.0)).is_empty(), "avisa uma vez só");
+        assert!(r.avisos.last().unwrap().contains("o PC não respondeu à chamada"));
+        // PC que respondeu (mesmo antes da vez do reserva) não gera aviso.
+        assert!(r.oferece(pc(), cel(), 8, t + s(20.0)));
+        assert_eq!(r.pacote(pc(), &ola(OLA, 9), t + s(20.3)), None);
+        assert!(r.calados(t + s(25.0)).is_empty());
+        // Pedido vencido também não (quem vê já desistiu).
+        assert!(r.oferece(pc(), cel(), 9, t + s(40.0)));
+        assert!(r.calados(t + s(52.0)).is_empty());
     }
 
     #[test]
