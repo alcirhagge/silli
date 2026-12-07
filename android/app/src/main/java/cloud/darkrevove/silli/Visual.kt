@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
 import android.os.Build
@@ -43,8 +44,17 @@ object Visual {
     /** Dica dentro do campo: mais clara que o texto digitado, ainda legível. */
     private const val DICA = 0xFF745569.toInt()
 
+    /** Fundo das teclas do painel de teclas (texto ameixa por cima: contraste de 12:1). */
+    const val TECLA = 0xFFF2E4CC.toInt()
+    const val TECLA_APERTADA = 0xFFE2CCA8.toInt()
+
     const val ALTURA = 48
-    const val RAIO = 12
+
+    /** Tecla do painel: um pouco mais baixa que o botão, como no teclado do celular. */
+    const val ALTURA_TECLA = 44
+
+    /** Raio maior que qualquer botão: vira pílula (e círculo, se for quadrado). */
+    const val PILULA = 999
     const val RAIO_CARTAO = 16
     const val RELEVO = 3
 
@@ -94,18 +104,60 @@ object Visual {
         v.text = if (s.isEmpty()) "" else "● $s"
     }
 
+    /**
+     * Tipos de botão. Todos são pílulas (cantos inteiramente redondos) e têm 48 dp de altura,
+     * menos a tecla, que tem 44 dp para caber mais linhas acima do teclado do celular.
+     */
+    enum class Tipo {
+        /** Ameixa com relevo: a ação principal da tela. */
+        PRINCIPAL,
+
+        /** Creme com contorno: as demais ações. */
+        SECUNDARIO,
+
+        /** Tecla do painel de teclas e abas: fundo bege, sem contorno; marcada fica ameixa. */
+        TECLA,
+    }
+
     /** Botão: 48 dp de altura, 20 dp de lado; o principal tem mais 3 dp de relevo. */
-    class Botao(ctx: Context, s: String, private val principal: Boolean) : Button(ctx) {
-        private val moldura = Moldura(ctx, RAIO, if (principal) RELEVO else 0)
+    class Botao(ctx: Context, s: String, private val tipo: Tipo) : Button(ctx) {
+        private val principal = tipo == Tipo.PRINCIPAL
+        private val moldura = Moldura(ctx, PILULA, if (principal) RELEVO else 0)
+        private val um = ctx.resources.displayMetrics.density
+        private val lado = dp(ctx, if (tipo == Tipo.TECLA) 8 else 20)
+        private val traco = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2 * um
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+        }
+        private val caminho = Path()
         private var descida = 0f
         private var animacao: ValueAnimator? = null
 
-        /** Liga/desliga (ex.: Ctrl preso). */
+        /** Liga/desliga (ex.: Ctrl preso, som ligado). */
         var marcado = false
             set(v) {
                 field = v
                 isSelected = v
                 pinta()
+            }
+
+        /**
+         * Liga/desliga com uma bolinha à esquerda: vazia = desligado, cheia com um visto = ligado.
+         * Assim o estado não depende só da cor.
+         */
+        var interruptor = false
+            set(v) {
+                field = v
+                acerta()
+            }
+
+        /** Abre um menu: desenha uma seta para baixo depois do texto. */
+        var seta = false
+            set(v) {
+                field = v
+                acerta()
             }
 
         init {
@@ -115,30 +167,50 @@ object Visual {
             defaultFocusHighlightEnabled = false
             stateListAnimator = null
             elevation = 0f
-            letra(this, R.font.open_sans_bold, 16, 24)
+            if (tipo == Tipo.TECLA) {
+                letra(this, R.font.open_sans_bold, 14, 20)
+            } else {
+                letra(this, R.font.open_sans_bold, 16, 24)
+            }
             gravity = Gravity.CENTER
             includeFontPadding = false
-            minWidth = dp(ctx, ALTURA)
+            maxLines = 1
+            val altura = dp(ctx, if (tipo == Tipo.TECLA) ALTURA_TECLA else ALTURA)
+            minWidth = altura
             minimumWidth = minWidth
-            minHeight = dp(ctx, ALTURA) + moldura.relevo
+            minHeight = altura + moldura.relevo
             minimumHeight = minHeight
             background = moldura
-            val lado = dp(ctx, 20)
-            setPadding(lado, dp(ctx, 8), lado, dp(ctx, 8) + moldura.relevo)
+            acerta()
             pinta()
         }
 
+        private fun acerta() {
+            val esquerda = lado + if (interruptor) dp(context, 26) else 0
+            val direita = lado + if (seta) dp(context, 18) else 0
+            setPadding(esquerda, dp(context, 4), direita, dp(context, 4) + moldura.relevo)
+            invalidate()
+        }
+
         private fun pinta() {
+            val marcadoTecla = tipo == Tipo.TECLA && marcado
             moldura.fundo = when {
                 !isEnabled -> INDISPONIVEL
                 principal -> AMEIXA
+                marcadoTecla -> AMEIXA
+                isPressed && tipo == Tipo.TECLA -> TECLA_APERTADA
+                isPressed -> TECLA
                 marcado -> MANTEIGA
+                tipo == Tipo.TECLA -> TECLA
                 else -> CREME
             }
-            moldura.borda = if (isEnabled && !principal) AMEIXA else Color.TRANSPARENT
+            val contorno = isEnabled && tipo == Tipo.SECUNDARIO
+            moldura.borda = if (contorno) AMEIXA else Color.TRANSPARENT
             moldura.comRelevo = isEnabled && principal
-            setTextColor(if (isEnabled && principal) CREME else AMEIXA)
+            val claro = isEnabled && (principal || marcadoTecla)
+            setTextColor(if (claro) CREME else AMEIXA)
             moldura.invalidateSelf()
+            invalidate()
         }
 
         override fun setEnabled(v: Boolean) {
@@ -151,6 +223,10 @@ object Visual {
             super.drawableStateChanged()
             @Suppress("SENSELESS_COMPARISON")
             if (moldura == null) return // chamado pelo construtor da classe de cima
+            if (!principal) {
+                pinta()
+                return
+            }
             val alvo = if (isPressed && isEnabled && principal) 1f else 0f
             if (movimentoReduzido()) {
                 // O botão fica imóvel; só a sombra some.
@@ -184,20 +260,92 @@ object Visual {
             c.save()
             c.translate(0f, descida * moldura.relevo)
             super.onDraw(c)
+            val meio = (height - moldura.relevo) / 2f
+            traco.color = currentTextColor
+            if (interruptor) {
+                // Bolinha de 18 dp: vazia (desligado) ou cheia com um visto (ligado).
+                val r = 9 * um
+                val x = lado + r
+                if (marcado) {
+                    traco.style = Paint.Style.FILL
+                    c.drawCircle(x, meio, r, traco)
+                    traco.style = Paint.Style.STROKE
+                    traco.color = MANTEIGA
+                    caminho.reset()
+                    caminho.moveTo(x - 4 * um, meio)
+                    caminho.lineTo(x - 1 * um, meio + 3 * um)
+                    caminho.lineTo(x + 4.5f * um, meio - 3.5f * um)
+                    c.drawPath(caminho, traco)
+                } else {
+                    c.drawCircle(x, meio, r - um, traco)
+                }
+            }
+            if (seta) {
+                val x = width - lado - 7 * um
+                traco.color = currentTextColor
+                caminho.reset()
+                caminho.moveTo(x - 5 * um, meio - 2.5f * um)
+                caminho.lineTo(x, meio + 2.5f * um)
+                caminho.lineTo(x + 5 * um, meio - 2.5f * um)
+                c.drawPath(caminho, traco)
+            }
             c.restore()
         }
     }
 
     fun principal(ctx: Context, s: String, toque: (View) -> Unit) =
-        Botao(ctx, s, true).apply { setOnClickListener(toque) }
+        Botao(ctx, s, Tipo.PRINCIPAL).apply { setOnClickListener(toque) }
 
     fun secundario(ctx: Context, s: String, toque: (View) -> Unit) =
-        Botao(ctx, s, false).apply { setOnClickListener(toque) }
+        Botao(ctx, s, Tipo.SECUNDARIO).apply { setOnClickListener(toque) }
+
+    /** Tecla do painel de teclas (ou aba dele). */
+    fun tecla(ctx: Context, s: String, toque: (View) -> Unit) =
+        Botao(ctx, s, Tipo.TECLA).apply {
+            setOnClickListener(toque)
+            // Setas e ⌫ vêm de outra fonte, bem menor: no mesmo tamanho a tecla parece vazia.
+            if (s.length == 1 && !s[0].isLetterOrDigit()) {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            }
+        }
+
+    /**
+     * Grade de teclas do mesmo tamanho (44 dp de altura, larguras iguais), [colunas] por linha,
+     * com 6 dp entre elas. Uma linha incompleta fica com o mesmo tamanho de tecla das outras.
+     */
+    fun grade(ctx: Context, teclas: List<View>, colunas: Int) = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        val vao = dp(ctx, 6)
+        val altura = dp(ctx, ALTURA_TECLA)
+        teclas.chunked(colunas).forEachIndexed { i, pedaco ->
+            val linha = LinearLayout(ctx)
+            pedaco.forEachIndexed { j, t ->
+                linha.addView(
+                    t,
+                    LinearLayout.LayoutParams(0, altura, 1f).apply {
+                        if (j > 0) leftMargin = vao
+                    },
+                )
+            }
+            repeat(colunas - pedaco.size) {
+                linha.addView(
+                    View(ctx),
+                    LinearLayout.LayoutParams(0, 0, 1f).apply { leftMargin = vao },
+                )
+            }
+            addView(
+                linha,
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+                    if (i > 0) topMargin = vao
+                },
+            )
+        }
+    }
 
     /** Campo com rótulo sempre visível e, se houver erro, como corrigir logo abaixo. */
     @SuppressLint("ViewConstructor")
     class Campo(ctx: Context, nome: String, dica: String) : LinearLayout(ctx) {
-        private val moldura = Moldura(ctx, RAIO, 0)
+        private val moldura = Moldura(ctx, PILULA, 0)
         private val erro = rotulo(ctx, "", ERRO)
         val editor = EditText(ctx)
 
@@ -213,7 +361,7 @@ object Visual {
                 defaultFocusHighlightEnabled = false
                 background = moldura
                 minHeight = dp(ctx, ALTURA)
-                setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
+                setPadding(dp(ctx, 20), dp(ctx, 8), dp(ctx, 20), dp(ctx, 8))
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 setSingleLine()
             }
@@ -358,29 +506,34 @@ object Visual {
         var comRelevo = false
         var descida = 0f
 
-        private fun caixa(c: Canvas, cor: Int, topo: Float, folga: Float, raio: Float) {
+        /** Raio de verdade: nunca mais que meia altura (a pílula não deforma). */
+        private fun raioReal(): Float =
+            minOf(raio, (bounds.height() - relevo) / 2f, bounds.width() / 2f)
+
+        private fun caixa(c: Canvas, cor: Int, topo: Float, folga: Float, menos: Float) {
             pincel.color = cor
             val b = bounds
+            val r = (raioReal() - menos).coerceAtLeast(0f)
             c.drawRoundRect(
                 b.left + folga,
                 b.top + topo + folga,
                 b.right - folga,
                 b.bottom - relevo + topo - folga,
-                raio,
-                raio,
+                r,
+                r,
                 pincel,
             )
         }
 
         override fun draw(c: Canvas) {
             pincel.style = Paint.Style.FILL
-            if (comRelevo) caixa(c, AMEIXA, relevo.toFloat(), 0f, raio)
+            if (comRelevo) caixa(c, AMEIXA, relevo.toFloat(), 0f, 0f)
             val topo = descida * relevo
-            caixa(c, fundo, topo, 0f, raio)
+            caixa(c, fundo, topo, 0f, 0f)
             pincel.style = Paint.Style.STROKE
             if (borda != Color.TRANSPARENT) {
                 pincel.strokeWidth = 2 * um
-                caixa(c, borda, topo, um, raio - um)
+                caixa(c, borda, topo, um, um)
             }
             if (focado) {
                 // O meio do traço fica a 4,5 dp, em volta do botão inteiro (com o relevo).
@@ -388,7 +541,7 @@ object Visual {
                 pincel.color = AMEIXA
                 val f = 4.5f * um
                 val b = bounds
-                val r = raio + f
+                val r = raioReal() + f
                 c.drawRoundRect(b.left - f, b.top - f, b.right + f, b.bottom + f, r, r, pincel)
             }
         }

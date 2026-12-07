@@ -1,5 +1,6 @@
 package cloud.darkrevove.silli
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -15,10 +16,13 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
@@ -44,7 +48,17 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private val teclado = Teclado(::evento)
     private lateinit var tela: TelaRemota
     private lateinit var barra: View
-    private lateinit var teclas: View
+    private lateinit var painel: LinearLayout
+    private lateinit var paginaTeclas: FrameLayout
+    private lateinit var topoTeclas: LinearLayout
+    private lateinit var modsTeclas: LinearLayout
+    private lateinit var fecharTeclas: Visual.Botao
+    private lateinit var abc: Visual.Botao
+    private val abas = ArrayList<Visual.Botao>()
+    private var pagina = 0
+
+    /** Teclado do celular aberto (só vale antes do Android 11, que não diz se ele está à vista). */
+    private var tecladoSistema = false
     private lateinit var espera: TextView
     private lateinit var medidas: TextView
     private lateinit var conectadoA: TextView
@@ -105,6 +119,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 }
             }
             Nativo.textoRecebido(sessao)?.let { recebeCopia(it) }
+            // O teclado do celular pode ter sido fechado pelo próprio Android (ex.: Voltar).
+            if (painel.visibility == View.VISIBLE) abc.marcado = tecladoAberto()
             relogio.postDelayed(this, 250)
         }
     }
@@ -167,7 +183,6 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private fun somLigado() = prefs.getBoolean("som", false)
 
     private fun mostraSom() {
-        botaoSom.text = if (somLigado()) "Som: ligado" else "Som: desligado"
         botaoSom.marcado = somLigado()
     }
 
@@ -196,7 +211,6 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private fun textoLigado() = prefs.getBoolean("texto", false)
 
     private fun mostraTexto() {
-        botaoTexto.text = if (textoLigado()) "Texto copiado: ligado" else "Texto copiado: desligado"
         botaoTexto.marcado = textoLigado()
     }
 
@@ -290,19 +304,22 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 medidas,
                 FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.START),
             )
+            // Redondo, no canto: some com a barra para a imagem ficar inteira.
             val mostrar = botao("☰") {
                 barra.visibility = if (barra.visibility == View.GONE) View.VISIBLE else View.GONE
             }
+            mostrar.setPadding(0, 0, 0, 0)
             mostrar.contentDescription = "Mostrar ou esconder a barra"
             val m = Visual.dp(context, 8)
+            val lado = Visual.dp(context, Visual.ALTURA)
             addView(
                 mostrar,
-                FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.END)
+                FrameLayout.LayoutParams(lado, lado, Gravity.TOP or Gravity.END)
                     .apply { setMargins(m, m, m, m) },
             )
         }
 
-        botaoMonitor = botao("Monitor 1") { escolheMonitor(it) }
+        botaoMonitor = botao("Monitor 1") { escolheMonitor(it) }.apply { seta = true }
         botaoMonitor.visibility = View.GONE
         botaoModo = botao("") {
             tela.touchpad = !tela.touchpad
@@ -311,25 +328,28 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         }
         mostraModo()
         qualidade = prefs.getInt(chaveQualidade(), 0).coerceIn(Nativo.QUALIDADES.indices)
-        botaoQualidade = botao("") { escolheQualidade(it) }
+        botaoQualidade = botao("") { escolheQualidade(it) }.apply { seta = true }
         mostraQualidade()
-        botaoSom = botao("") { alternaSom() }
+        botaoSom = botao("Som do PC") { alternaSom() }.apply { interruptor = true }
         mostraSom()
-        botaoTexto = botao("") { alternaTexto() }
+        botaoTexto = botao("Texto copiado") { alternaTexto() }.apply { interruptor = true }
         mostraTexto()
+        val botaoMedidas = botao("Medidas") {}
+        botaoMedidas.interruptor = true
+        botaoMedidas.setOnClickListener {
+            medidas.visibility = if (medidas.visibility == View.GONE) View.VISIBLE else View.GONE
+            botaoMedidas.marcado = medidas.visibility == View.VISIBLE
+        }
         acoes = linha(
-            botao("Teclado") { alternaTeclado() },
-            botaoModo,
+            botao("Teclado") { abreTeclas() },
             botao("Botão direito") { tela.cliqueDireito() },
-            botaoMonitor,
-            botaoQualidade,
+            botaoModo,
             botaoSom,
             botaoTexto,
+            botaoMonitor,
+            botaoQualidade,
             botao("Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
-            botao("Medidas") {
-                medidas.visibility =
-                    if (medidas.visibility == View.GONE) View.VISIBLE else View.GONE
-            },
+            botaoMedidas,
             botao("Ajuda") { ajuda() },
         )
         conectadoA = Visual.texto(this, "").apply {
@@ -349,41 +369,11 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             )
         }
         rodape = LinearLayout(this)
-
-        fun tecla(nome: String, scan: Int, vararg mods: Int) =
-            botao(nome) { teclado.tecla(scan, *mods) }
-
-        fun mod(nome: String, scan: Int) =
-            botao(nome) { teclado.alterna(scan) }.also { botoesMod[scan] = it }
-
-        teclas = linha(
-            tecla("Esc", Scan.ESC),
-            tecla("Tab", Scan.TAB),
-            mod("Ctrl", Scan.CTRL),
-            mod("Alt", Scan.ALT),
-            mod("Shift", Scan.SHIFT),
-            mod("Win", Scan.WIN),
-            tecla("Menu Iniciar", Scan.WIN),
-            tecla("←", Scan.ESQUERDA),
-            tecla("↑", Scan.CIMA),
-            tecla("↓", Scan.BAIXO),
-            tecla("→", Scan.DIREITA),
-            tecla("Enter", Scan.ENTER),
-            tecla("Del", Scan.DELETE),
-            tecla("Copiar", 0x2E, Scan.CTRL),
-            tecla("Colar", 0x2F, Scan.CTRL),
-            tecla("Alt+Tab", Scan.TAB, Scan.ALT),
-            tecla("Home", Scan.HOME),
-            tecla("End", Scan.END),
-            tecla("PgUp", Scan.PG_UP),
-            tecla("PgDn", Scan.PG_DOWN),
-            *Array(12) { tecla("F${it + 1}", Scan.f(it + 1)) },
-        )
-        teclas.visibility = View.GONE
+        montaPainel()
 
         barra = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(teclas, MATCH_PARENT, WRAP_CONTENT)
+            addView(painel, MATCH_PARENT, WRAP_CONTENT)
             addView(rodape, MATCH_PARENT, WRAP_CONTENT)
         }
         arrumaRodape(resources.configuration)
@@ -396,6 +386,244 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         Visual.respeitaBarras(raiz)
         setContentView(raiz)
         tela.requestFocus()
+    }
+
+    // ------------------------------------------------------------------ painel de teclas
+
+    /**
+     * Painel acima do teclado do celular: abas (Setas, F1–F12, Atalhos), "abc" (teclado do
+     * celular) e "Fechar"; embaixo, Ctrl/Alt/Shift/Win/Esc/Tab sempre à vista e as teclas da aba.
+     */
+    private fun montaPainel() {
+        abas.clear()
+        NOMES_ABAS.forEachIndexed { i, nome ->
+            abas += Visual.tecla(this, nome) { mostraPagina(i) }.apply {
+                isFocusable = false
+                contentDescription = "Teclas: $nome"
+            }
+        }
+        abc = Visual.tecla(this, "abc") { mostraTecladoSistema(!tecladoAberto()) }.apply {
+            isFocusable = false
+            contentDescription = "Mostrar ou esconder o teclado do celular"
+        }
+        fecharTeclas = Visual.tecla(this, "Fechar") { fechaTeclas() }.apply {
+            isFocusable = false
+            contentDescription = "Fechar as teclas"
+        }
+        topoTeclas = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        modsTeclas = Visual.grade(
+            this,
+            listOf(
+                mod("Ctrl", Scan.CTRL),
+                mod("Alt", Scan.ALT),
+                mod("Shift", Scan.SHIFT),
+                mod("Win", Scan.WIN),
+                tecla("Esc", Scan.ESC),
+                tecla("Tab", Scan.TAB),
+            ),
+            6,
+        )
+        paginaTeclas = FrameLayout(this)
+        painel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = Visual.dp(context, 8)
+            setPadding(p, p, p, p)
+            visibility = View.GONE
+        }
+        arrumaPainel()
+        mostraPagina(prefs.getInt("aba_teclas", 0).coerceIn(NOMES_ABAS.indices))
+    }
+
+    /**
+     * Em pé: abas; Ctrl/Alt/Shift/Win/Esc/Tab; teclas da aba. Deitado, o teclado do celular
+     * ocupa quase tudo: abas e Ctrl… dividem a primeira linha e o painel fica com duas.
+     */
+    private fun arrumaPainel() {
+        val largo = largo()
+        val vao = Visual.dp(this, 6)
+        topoTeclas.removeAllViews()
+        painel.removeAllViews()
+        abas.forEachIndexed { i, a ->
+            topoTeclas.addView(
+                a,
+                LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    if (i > 0) leftMargin = vao
+                },
+            )
+        }
+        if (largo) {
+            topoTeclas.addView(
+                modsTeclas,
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply {
+                    leftMargin = 3 * vao
+                    rightMargin = 3 * vao
+                },
+            )
+        } else {
+            topoTeclas.addView(View(this), LinearLayout.LayoutParams(0, 0, 1f))
+        }
+        topoTeclas.addView(abc, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        topoTeclas.addView(
+            fecharTeclas,
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = vao },
+        )
+        painel.addView(topoTeclas, MATCH_PARENT, WRAP_CONTENT)
+        if (!largo) {
+            painel.addView(
+                modsTeclas,
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = 2 * vao },
+            )
+        }
+        painel.addView(
+            paginaTeclas,
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = vao },
+        )
+    }
+
+    /** Em pé, 6 teclas por linha (duas linhas); deitado ou em tablet, uma linha só. */
+    private fun largo() = resources.configuration.screenWidthDp >= 600
+
+    private fun mostraPagina(i: Int) {
+        pagina = i
+        prefs.edit().putInt("aba_teclas", i).apply()
+        abas.forEachIndexed { j, a -> a.marcado = j == i }
+        val largo = largo()
+        val (teclas, colunas) = when (i) {
+            0 -> if (largo) {
+                listOf(
+                    repete("←", Scan.ESQUERDA, "Seta para a esquerda"),
+                    repete("↑", Scan.CIMA, "Seta para cima"),
+                    repete("↓", Scan.BAIXO, "Seta para baixo"),
+                    repete("→", Scan.DIREITA, "Seta para a direita"),
+                    tecla("Home", Scan.HOME),
+                    tecla("End", Scan.END),
+                    repete("PgUp", Scan.PG_UP, "Page Up"),
+                    repete("PgDn", Scan.PG_DOWN, "Page Down"),
+                    tecla("Ins", Scan.INSERT, descricao = "Insert"),
+                    repete("Del", Scan.DELETE, "Delete"),
+                    repete("⌫", Scan.BACKSPACE, "Apagar"),
+                    tecla("Enter", Scan.ENTER),
+                ) to 12
+            } else {
+                // Duas linhas com as setas em "T" invertido, como no teclado do PC.
+                listOf(
+                    tecla("Home", Scan.HOME),
+                    repete("↑", Scan.CIMA, "Seta para cima"),
+                    tecla("End", Scan.END),
+                    repete("PgUp", Scan.PG_UP, "Page Up"),
+                    tecla("Ins", Scan.INSERT, descricao = "Insert"),
+                    repete("⌫", Scan.BACKSPACE, "Apagar"),
+                    repete("←", Scan.ESQUERDA, "Seta para a esquerda"),
+                    repete("↓", Scan.BAIXO, "Seta para baixo"),
+                    repete("→", Scan.DIREITA, "Seta para a direita"),
+                    repete("PgDn", Scan.PG_DOWN, "Page Down"),
+                    repete("Del", Scan.DELETE, "Delete"),
+                    tecla("Enter", Scan.ENTER),
+                ) to 6
+            }
+            1 -> List(12) { tecla("F${it + 1}", Scan.f(it + 1)) } to (if (largo) 12 else 6)
+            else -> listOf(
+                tecla("Copiar", Scan.de('c')!!, Scan.CTRL, descricao = "Copiar (Ctrl+C)"),
+                tecla("Colar", Scan.de('v')!!, Scan.CTRL, descricao = "Colar (Ctrl+V)"),
+                tecla("Recortar", Scan.de('x')!!, Scan.CTRL, descricao = "Recortar (Ctrl+X)"),
+                tecla("Desfazer", Scan.de('z')!!, Scan.CTRL, descricao = "Desfazer (Ctrl+Z)"),
+                tecla("Alt+Tab", Scan.TAB, Scan.ALT, descricao = "Trocar de janela (Alt+Tab)"),
+                tecla("Alt+F4", Scan.f(4), Scan.ALT, descricao = "Fechar a janela (Alt+F4)"),
+                tecla("Win+D", Scan.de('d')!!, Scan.WIN, descricao = "Área de trabalho (Win+D)"),
+                tecla("Iniciar", Scan.WIN, descricao = "Menu Iniciar"),
+            ) to (if (largo) 8 else 4)
+        }
+        paginaTeclas.removeAllViews()
+        paginaTeclas.addView(Visual.grade(this, teclas, colunas), MATCH_PARENT, WRAP_CONTENT)
+    }
+
+    private fun toque(v: View) = v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+
+    private fun tecla(nome: String, scan: Int, vararg mods: Int, descricao: String? = null) =
+        Visual.tecla(this, nome) {
+            toque(it)
+            teclado.tecla(scan, *mods)
+        }.apply {
+            isFocusable = false
+            if (descricao != null) contentDescription = descricao
+        }
+
+    /** Segurar repete (setas, apagar…), com os modificadores que estavam marcados no começo. */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun repete(nome: String, scan: Int, descricao: String): View {
+        var pelotoque = false
+        var mods = IntArray(0)
+        val deNovo = object : Runnable {
+            override fun run() {
+                teclado.tecla(scan, *mods)
+                relogio.postDelayed(this, 60)
+            }
+        }
+        // O clique só manda quando não veio do dedo (ex.: leitor de tela): o dedo já mandou ao descer.
+        val b = Visual.tecla(this, nome) {
+            if (pelotoque) pelotoque = false else teclado.tecla(scan)
+        }
+        b.isFocusable = false
+        b.contentDescription = descricao
+        b.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pelotoque = true
+                    mods = teclado.presos.toIntArray()
+                    toque(v)
+                    teclado.tecla(scan)
+                    relogio.postDelayed(deNovo, 400)
+                }
+                MotionEvent.ACTION_UP -> relogio.removeCallbacks(deNovo)
+                MotionEvent.ACTION_CANCEL -> {
+                    relogio.removeCallbacks(deNovo)
+                    pelotoque = false
+                }
+            }
+            false
+        }
+        return b
+    }
+
+    private fun mod(nome: String, scan: Int) = Visual.tecla(this, nome) {
+        toque(it)
+        teclado.alterna(scan)
+    }.also {
+        it.isFocusable = false
+        it.marcado = scan in teclado.presos
+        botoesMod[scan] = it
+    }
+
+    private fun tecladoAberto(): Boolean {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val i = window.decorView.rootWindowInsets
+            if (i != null) return i.isVisible(WindowInsets.Type.ime())
+        }
+        return tecladoSistema
+    }
+
+    private fun mostraTecladoSistema(sim: Boolean) {
+        val imm = getSystemService(InputMethodManager::class.java)
+        tecladoSistema = sim
+        if (sim) {
+            tela.requestFocus()
+            imm.showSoftInput(tela, 0)
+        } else {
+            imm.hideSoftInputFromWindow(tela.windowToken, 0)
+        }
+        abc.marcado = sim
+    }
+
+    private fun abreTeclas() {
+        painel.visibility = View.VISIBLE
+        rodape.visibility = View.GONE
+        mostraTecladoSistema(true)
+    }
+
+    private fun fechaTeclas() {
+        mostraTecladoSistema(false)
+        painel.visibility = View.GONE
+        rodape.visibility = View.VISIBLE
     }
 
     /** Sem foco: o teclado físico continua indo para o PC. */
@@ -423,6 +651,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     override fun onConfigurationChanged(nova: Configuration) {
         super.onConfigurationChanged(nova)
         arrumaRodape(nova)
+        arrumaPainel()
+        mostraPagina(pagina)
     }
 
     private fun linha(vararg botoes: View) = HorizontalScrollView(this).apply {
@@ -443,18 +673,6 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     private fun mostraModo() {
         botaoModo.text = if (tela.touchpad) "Modo: touchpad" else "Modo: toque direto"
-    }
-
-    private fun alternaTeclado() {
-        val imm = getSystemService(InputMethodManager::class.java)
-        if (teclas.visibility == View.GONE) {
-            teclas.visibility = View.VISIBLE
-            tela.requestFocus()
-            imm.showSoftInput(tela, 0)
-        } else {
-            teclas.visibility = View.GONE
-            imm.hideSoftInputFromWindow(tela.windowToken, 0)
-        }
     }
 
     private fun escolheMonitor(ancora: View) {
@@ -479,6 +697,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             "• Pinça: zoom\n\n" +
             "Touchpad: o dedo empurra o cursor.\n" +
             "Toque direto: o clique vai onde você tocar.\n\n" +
+            "Teclado: abre o teclado do celular e as teclas do PC (setas, F1 a F12 e " +
+            "atalhos). \"abc\" mostra ou esconde o teclado do celular.\n" +
+            "Segurar uma seta ou ⌫ repete.\n" +
             "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.",
         "Entendi",
         null,
@@ -493,7 +714,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     ) { abandona.run() }
 
     @Deprecated("O gesto novo de voltar está desligado no manifesto")
-    override fun onBackPressed() = sai()
+    override fun onBackPressed() {
+        if (painel.visibility == View.VISIBLE) fechaTeclas() else sai()
+    }
 
     override fun surfaceCreated(h: SurfaceHolder) {
         decodificador?.para()
@@ -570,5 +793,6 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     companion object {
         const val SESSAO = "sessao"
+        private val NOMES_ABAS = listOf("Setas", "F1–F12", "Atalhos")
     }
 }
