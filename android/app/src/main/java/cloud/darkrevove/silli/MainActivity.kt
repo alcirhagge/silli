@@ -27,6 +27,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.net.Inet4Address
 
 /** Tela inicial: código, senha e recentes. */
@@ -74,8 +75,14 @@ class MainActivity : Activity() {
                     tentativa = null
                     ultima = t.sessao
                     val nome = e.nomePc.ifBlank { formata(t.codigo.toString()) }
-                    val guardar = t.senha.takeIf { t.lembrar && it.isNotEmpty() }
-                    recentes.lembra(t.codigo, nome, guardar)
+                    val guardou = recentes.lembra(t.codigo, nome, t.senha, t.lembrar)
+                    if (!guardou) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Não consegui guardar a senha neste celular.",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
                     senha.setText("")
                     mostra("")
                     startActivity(
@@ -122,6 +129,11 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_PHONE
             filters = arrayOf(InputFilter.LengthFilter(11))
             addTextChangedListener(FormataCodigo(this))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence, i: Int, n: Int, d: Int) {}
+                override fun onTextChanged(s: CharSequence, i: Int, a: Int, n: Int) {}
+                override fun afterTextChanged(e: Editable) = preencheSenha()
+            })
             imeOptions = EditorInfo.IME_ACTION_NEXT
         }
         campoSenha = Visual.Campo(this, "Senha (opcional)", "Em branco: pedir para aceitarem")
@@ -141,6 +153,9 @@ class MainActivity : Activity() {
             setTextColor(Visual.AMEIXA)
             textSize = 16f
             minHeight = dp(Visual.ALTURA)
+            // Marcada de saída; a escolha de quem desmarcar vale para as próximas vezes.
+            isChecked = opcoes().getBoolean(LEMBRAR, true)
+            setOnCheckedChangeListener { _, sim -> opcoes().edit().putBoolean(LEMBRAR, sim).apply() }
         }
         botao = Visual.principal(this, "Conectar") { if (tentativa == null) conecta() }
         cancelar = Visual.secundario(this, "Cancelar") {
@@ -309,8 +324,12 @@ class MainActivity : Activity() {
                 codigo.setText(numero)
                 val guardada = r.senha()
                 senha.setText(guardada ?: "")
-                lembrar.isChecked = guardada != null
-                if (guardada != null) conecta() else senha.requestFocus()
+                if (guardada != null) {
+                    lembrar.isChecked = true
+                    conecta()
+                } else {
+                    senha.requestFocus()
+                }
             }
             conectar.contentDescription = "Conectar a ${r.nome}"
             conectar.isEnabled = tentativa == null
@@ -339,6 +358,18 @@ class MainActivity : Activity() {
         mostraRecentes()
     }
 
+    private fun opcoes() = getSharedPreferences("opcoes", Context.MODE_PRIVATE)
+
+    /** Código completo de um PC com senha guardada e campo vazio: a senha já vem preenchida. */
+    private fun preencheSenha() {
+        if (tentativa != null || senha.text.isNotEmpty()) return
+        val numero = codigo.text.filter { it.isDigit() }.toString()
+        if (numero.length != 9) return
+        val guardada = recentes.lista().firstOrNull { it.codigo == numero.toInt() }?.senha() ?: return
+        senha.setText(guardada)
+        lembrar.isChecked = true
+    }
+
     private fun conecta() {
         val numero = codigo.text.filter { it.isDigit() }.toString()
         if (numero.length != 9) {
@@ -355,7 +386,7 @@ class MainActivity : Activity() {
             abre(numero.toInt(), cm)
             return
         }
-        val q = getSharedPreferences("opcoes", Context.MODE_PRIVATE)
+        val q = opcoes()
             .getInt(Nativo.chaveQualidade(true), 0)
             .coerceIn(Nativo.QUALIDADES.indices)
         val maximo = "até uns ${Nativo.MB_POR_MINUTO[0]} MB por minuto"
@@ -410,6 +441,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         mostraRecentes()
+        preencheSenha()
         if (tentativa != null) {
             relogio.removeCallbacks(confere)
             relogio.post(confere)
@@ -456,6 +488,8 @@ class MainActivity : Activity() {
     }
 
     private companion object {
+        const val LEMBRAR = "lembrar_senha"
+
         fun formata(s: String) = s.filter { it.isDigit() }.take(9).chunked(3).joinToString(" ")
     }
 }

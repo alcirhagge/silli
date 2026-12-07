@@ -45,7 +45,7 @@ private object Cofre {
     }.getOrNull()
 }
 
-class Recente(val codigo: Int, val nome: String, private val guardada: String?) {
+class Recente(val codigo: Int, val nome: String, internal val guardada: String?) {
     val temSenha get() = guardada != null
 
     fun senha(): String? = guardada?.let(Cofre::abre)
@@ -66,10 +66,25 @@ class Recentes(ctx: Context) {
         }
     }.getOrDefault(emptyList())
 
-    /** `senha` null = não lembrar (e esquece a que estava guardada). */
-    fun lembra(codigo: Int, nome: String, senha: String?) {
-        val novo = Recente(codigo, nome, senha?.let(Cofre::guarda))
-        grava((listOf(novo) + lista().filter { it.codigo != codigo }).take(12))
+    /**
+     * Põe o PC no topo da lista depois de conectar.
+     * - `lembrar` e senha digitada: guarda essa (troca a antiga).
+     * - `lembrar` e senha vazia (entrou pedindo aceite): mantém a que já estava guardada.
+     * - sem `lembrar`: esquece a senha guardada.
+     * Devolve false só quando devia guardar e o Keystore falhou.
+     */
+    fun lembra(codigo: Int, nome: String, senha: String, lembrar: Boolean): Boolean {
+        val antes = lista()
+        val velha = antes.firstOrNull { it.codigo == codigo }?.guardada
+        val cifrada = if (lembrar && senha.isNotEmpty()) Cofre.guarda(senha) else null
+        val guardada = when {
+            !lembrar -> null
+            senha.isEmpty() -> velha
+            else -> cifrada
+        }
+        val novo = Recente(codigo, nome, guardada)
+        grava((listOf(novo) + antes.filter { it.codigo != codigo }).take(12))
+        return !(lembrar && senha.isNotEmpty() && cifrada == null)
     }
 
     fun esquece(codigo: Int) = grava(lista().filter { it.codigo != codigo })
