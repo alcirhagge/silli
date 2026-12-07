@@ -34,6 +34,8 @@ pub struct Opcoes {
     pub pc_antigo: bool,
     /// Registra no ponto mas não atende a chamada (sem internet de volta, silli travado).
     pub calado: bool,
+    /// O PC permite o texto copiado (Configurações → Texto copiado).
+    pub texto: bool,
     pub mostra: bool,
 }
 
@@ -53,6 +55,7 @@ impl Default for Opcoes {
             sem_cifra: false,
             pc_antigo: false,
             calado: false,
+            texto: false,
             mostra: false,
         }
     }
@@ -65,6 +68,11 @@ struct Visto {
     quadros: AtomicU32,
     fila: AtomicU32,
     parar: AtomicBool,
+    /// Pacotes de som mandados (tom de 440 Hz quando o celular pede).
+    som: AtomicU32,
+    /// Texto copiado: o que chegou do celular e o que o PC "copiou" para mandar.
+    texto_recebido: Mutex<Option<String>>,
+    texto_a_mandar: Mutex<Option<String>>,
 }
 
 pub struct Simulador {
@@ -214,6 +222,20 @@ impl Simulador {
         self.visto.fila.load(Ordering::Relaxed)
     }
 
+    pub fn pacotes_de_som(&self) -> u32 {
+        self.visto.som.load(Ordering::Relaxed)
+    }
+
+    /// Texto copiado que chegou do celular.
+    pub fn texto_do_celular(&self) -> Option<String> {
+        self.visto.texto_recebido.lock().unwrap().clone()
+    }
+
+    /// Simula alguém copiando um texto no PC.
+    pub fn copia_no_pc(&self, texto: &str) {
+        *self.visto.texto_a_mandar.lock().unwrap() = Some(texto.into());
+    }
+
     pub fn quadros_enviados(&self) -> u32 {
         self.visto.quadros.load(Ordering::Relaxed)
     }
@@ -285,12 +307,24 @@ fn atende(
     let mut canal = CanalRecebe::default();
     let (mut i, mut monitor) = (0usize, 0u8);
     let mut prox = Instant::now();
+    let mut texto = crate::texto::Texto::novo(op.texto, 7_000);
+    let (mut tom, mut som_seq, mut prox_som) = (None::<Vec<Vec<u8>>>, 0u32, Instant::now());
     while !v.parar.load(Ordering::Relaxed) {
         em.bombeia()?;
         if agora_us().saturating_sub(em.ultimo_contato_us) > 5_000_000 {
             return Ok(());
         }
         while let Some(b) = em.outros.pop_front() {
+            let mut respostas = Vec::new();
+            if texto.chegou(&b, &mut respostas) {
+                for p in respostas {
+                    em.envia_cru(&p);
+                }
+                if let Some(t) = texto.recebido.take() {
+                    *v.texto_recebido.lock().unwrap() = Some(t);
+                }
+                continue;
+            }
             let Some((seq, evs)) = le_entrada(&b) else {
                 continue;
             };
@@ -316,11 +350,36 @@ fn atende(
                         em.envia_cru(&msg);
                     }
                     Ev::Controle {
+                        cmd: crate::entrada::CMD_AUDIO,
+                        arg,
+                    } => {
+                        tom = (arg & 1 != 0).then(tom_440);
+                        prox_som = Instant::now();
+                    }
+                    Ev::Controle {
                         cmd: CMD_DESCONECTAR,
                         ..
                     } => return Ok(()),
                     _ => {}
                 }
+            }
+        }
+        if let Some(t) = v.texto_a_mandar.lock().unwrap().take() {
+            texto.copiou(t);
+        }
+        let mut saida = Vec::new();
+        texto.tick(Instant::now(), &mut saida);
+        for p in saida {
+            em.envia_cru(&p);
+        }
+        // Som como o Windows: um pacote Opus a cada 10 ms.
+        if let Some(t) = tom.as_ref() {
+            while Instant::now() >= prox_som {
+                prox_som += Duration::from_millis(10);
+                let p = crate::som::pacote(42, som_seq, &t[som_seq as usize % t.len()]);
+                som_seq = som_seq.wrapping_add(1);
+                em.envia_cru(&p);
+                v.som.fetch_add(1, Ordering::Relaxed);
             }
         }
         if Instant::now() >= prox && !op.video.is_empty() {
@@ -345,4 +404,25 @@ fn atende(
         }
     }
     Ok(())
+}
+
+/// 1 s de tom de 440 Hz em pacotes Opus de 10 ms (estéreo, 48 kHz), como o Windows manda.
+fn tom_440() -> Vec<Vec<u8>> {
+    use crate::som::{AMOSTRAS, TAXA};
+    let mut enc =
+        opus2::Encoder::new(TAXA, opus2::Channels::Stereo, opus2::Application::LowDelay).unwrap();
+    (0..100)
+        .map(|k| {
+            let pcm: Vec<i16> = (0..AMOSTRAS)
+                .map(|i| {
+                    let t = (k * AMOSTRAS / 2 + i / 2) as f32 / TAXA as f32;
+                    ((t * 440.0 * std::f32::consts::TAU).sin() * 8000.0) as i16
+                })
+                .collect();
+            let mut out = vec![0u8; 1200];
+            let n = enc.encode(&pcm, &mut out).unwrap();
+            out.truncate(n);
+            out
+        })
+        .collect()
 }

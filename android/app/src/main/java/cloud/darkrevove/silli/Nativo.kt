@@ -44,14 +44,23 @@ object Nativo {
         /** Última que o PC confirmou; -1 = nenhuma (PC antigo nunca confirma). */
         val qualidade: Int,
         val motivo: Int,
+        /** O que o PC diz do som (vazio = nada ainda). */
+        val som: String,
+        /** Situação do texto copiado (vazio = desligado). */
+        val texto: String,
     )
 
     /** null = essa sessão não existe mais (ex.: o Android reiniciou o app). */
     fun le(id: Long): Estado? {
         val c = estado(id).split('\u001f')
-        if (c.size != 12) return null
-        val medidas = "${c[6]} qps · ${c[7]} Mbps · atraso extra ${c[8]} ms · ${c[9]} perdidos"
-        return Estado(c[0].toInt(), c[1], c[2], c[3], c[4], c[5], medidas, c[10].toInt(), c[11].toInt())
+        if (c.size != 16) return null
+        var medidas = "${c[6]} qps · ${c[7]} Mbps · atraso extra ${c[8]} ms · ${c[9]} perdidos"
+        // Som: cada pacote são 10 ms; "preenchidos" = pedaços que não chegaram e o Opus cobriu.
+        if (c[14] != "0") medidas += " · som ${c[14].toLong() / 100} s, ${c[15]} preenchidos"
+        return Estado(
+            c[0].toInt(), c[1], c[2], c[3], c[4], c[5], medidas, c[10].toInt(), c[11].toInt(),
+            c[12], c[13],
+        )
     }
 
     @JvmStatic
@@ -71,4 +80,22 @@ object Nativo {
 
     @JvmStatic
     external fun evento(id: Long, tipo: Int, a: Int, b: Int)
+
+    /** 10 ms de som: 960 amostras (estéreo intercalado, 48 kHz). */
+    const val AMOSTRAS_SOM = 960
+
+    @JvmStatic
+    external fun ouvir(id: Long, sim: Boolean)
+
+    @JvmStatic
+    external fun som(id: Long, saida: ShortArray): Boolean
+
+    @JvmStatic
+    external fun texto(id: Long, sim: Boolean)
+
+    @JvmStatic
+    external fun copiou(id: Long, texto: String)
+
+    @JvmStatic
+    external fun textoRecebido(id: Long): String?
 }

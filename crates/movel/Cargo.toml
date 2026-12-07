@@ -30,6 +30,8 @@ getrandom = "0.4"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
 hkdf = "0.13"
+# Som do PC: o mesmo Opus do Windows (no Android, compilado pelo NDK: ver android/compilar.ps1).
+opus2 = { version = "0.4", features = ["bundled"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21.1", default-features = false }

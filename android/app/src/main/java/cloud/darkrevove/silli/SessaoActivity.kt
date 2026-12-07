@@ -1,6 +1,8 @@
 package cloud.darkrevove.silli
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
@@ -52,6 +54,23 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var botaoMonitor: Visual.Botao
     private lateinit var botaoModo: Visual.Botao
     private lateinit var botaoQualidade: Visual.Botao
+    private lateinit var botaoSom: Visual.Botao
+    private lateinit var botaoTexto: Visual.Botao
+    private var toca: TocaSom? = null
+    private var somVisto = ""
+    private var textoVisto = ""
+
+    /** Hora (do Android) do último texto copiado que já foi tratado: o que veio antes fica aqui. */
+    private var copiaVista = 0L
+
+    /**
+     * Marca o que está copiado agora como "já visto", sem mandar. O Android só deixa ler a área de
+     * transferência com o app em foco, então a marca é feita no próximo foco (início da sessão ou
+     * ao ligar a opção): o que foi copiado ANTES (uma senha, por exemplo) não vai para o PC.
+     */
+    private var marcarBase = true
+    private val area by lazy { getSystemService(ClipboardManager::class.java) }
+    private val mudouCopia = ClipboardManager.OnPrimaryClipChangedListener { mandaCopia() }
     private val botoesMod = HashMap<Int, Visual.Botao>()
 
     private val prefs by lazy { getSharedPreferences("opcoes", Context.MODE_PRIVATE) }
@@ -75,6 +94,17 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 confirmada = e.qualidade
                 mostraQualidade()
             }
+            if (e.som.isNotBlank() && e.som != somVisto) {
+                somVisto = e.som
+                Toast.makeText(this@SessaoActivity, e.som, Toast.LENGTH_SHORT).show()
+            }
+            if (e.texto != textoVisto) {
+                textoVisto = e.texto
+                if (e.texto.isNotBlank()) {
+                    Toast.makeText(this@SessaoActivity, e.texto, Toast.LENGTH_LONG).show()
+                }
+            }
+            Nativo.textoRecebido(sessao)?.let { recebeCopia(it) }
             relogio.postDelayed(this, 250)
         }
     }
@@ -132,6 +162,95 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     private fun evento(tipo: Int, a: Int, b: Int) = Nativo.evento(sessao, tipo, a, b)
 
+    // ------------------------------------------------------------------ som do PC
+
+    private fun somLigado() = prefs.getBoolean("som", false)
+
+    private fun mostraSom() {
+        botaoSom.text = if (somLigado()) "Som: ligado" else "Som: desligado"
+        botaoSom.marcado = somLigado()
+    }
+
+    private fun alternaSom() {
+        val sim = !somLigado()
+        prefs.edit().putBoolean("som", sim).apply()
+        Nativo.ouvir(sessao, sim)
+        somVisto = ""
+        if (sim) tocaSom() else paraSom()
+        mostraSom()
+        val aviso = if (sim) "O som vem para o celular e o PC fica mudo." else "Som do PC desligado."
+        Toast.makeText(this, aviso, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun tocaSom() {
+        if (toca == null) toca = TocaSom(sessao).also { it.liga() }
+    }
+
+    private fun paraSom() {
+        toca?.desliga()
+        toca = null
+    }
+
+    // ------------------------------------------------------------------ texto copiado
+
+    private fun textoLigado() = prefs.getBoolean("texto", false)
+
+    private fun mostraTexto() {
+        botaoTexto.text = if (textoLigado()) "Texto copiado: ligado" else "Texto copiado: desligado"
+        botaoTexto.marcado = textoLigado()
+    }
+
+    private fun alternaTexto() {
+        val sim = !textoLigado()
+        prefs.edit().putBoolean("texto", sim).apply()
+        Nativo.texto(sessao, sim)
+        if (sim) {
+            // O que já estava copiado antes de ligar não vai para o PC sem você copiar de novo.
+            marcarBase = true
+            if (hasWindowFocus()) mandaCopia()
+            area.addPrimaryClipChangedListener(mudouCopia)
+        } else {
+            area.removePrimaryClipChangedListener(mudouCopia)
+        }
+        mostraTexto()
+    }
+
+    private fun horaDaCopia(): Long =
+        runCatching { area.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
+
+    /** Algo novo foi copiado no celular: manda para o PC (o núcleo ignora o que veio de lá). */
+    private fun mandaCopia() {
+        if (!textoLigado()) return
+        if (marcarBase && !hasWindowFocus()) return // sem foco o Android esconde: tenta no próximo
+        val hora = horaDaCopia()
+        if (marcarBase) {
+            marcarBase = false
+            copiaVista = hora
+            return
+        }
+        if (hora != 0L && hora <= copiaVista) return
+        val texto = runCatching {
+            area.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+        }.getOrNull() ?: return
+        copiaVista = hora
+        Nativo.copiou(sessao, texto)
+    }
+
+    private fun recebeCopia(texto: String) {
+        runCatching { area.setPrimaryClip(ClipData.newPlainText("silli", texto)) }
+        copiaVista = horaDaCopia()
+        if (Build.VERSION.SDK_INT < 33) {
+            // A partir do Android 13 o próprio sistema mostra o que foi copiado.
+            Toast.makeText(this, "Texto copiado do PC", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /** Voltou de outro app: se copiou algo lá, manda agora (o aviso do Android só vale com o app na frente). */
+    override fun onWindowFocusChanged(foco: Boolean) {
+        super.onWindowFocusChanged(foco)
+        if (foco) mandaCopia()
+    }
+
     override fun onCreate(salvo: Bundle?) {
         super.onCreate(salvo)
         sessao = intent.getLongExtra(SESSAO, 0)
@@ -143,6 +262,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         monta()
+        Nativo.ouvir(sessao, somLigado())
+        Nativo.texto(sessao, textoLigado())
         teclado.aoMudar = {
             botoesMod.forEach { (mod, b) -> b.marcado = mod in teclado.presos }
         }
@@ -192,12 +313,18 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         qualidade = prefs.getInt(chaveQualidade(), 0).coerceIn(Nativo.QUALIDADES.indices)
         botaoQualidade = botao("") { escolheQualidade(it) }
         mostraQualidade()
+        botaoSom = botao("") { alternaSom() }
+        mostraSom()
+        botaoTexto = botao("") { alternaTexto() }
+        mostraTexto()
         acoes = linha(
             botao("Teclado") { alternaTeclado() },
             botaoModo,
             botao("Botão direito") { tela.cliqueDireito() },
             botaoMonitor,
             botaoQualidade,
+            botaoSom,
+            botaoTexto,
             botao("Ctrl+Alt+Del") { evento(Nativo.CTRL_ALT_DEL, 0, 0) },
             botao("Medidas") {
                 medidas.visibility =
@@ -404,6 +531,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         super.onStart()
         relogio.removeCallbacks(abandona)
         relogio.post(confere)
+        if (somLigado()) tocaSom()
+        if (textoLigado()) area.addPrimaryClipChangedListener(mudouCopia)
         @Suppress("DEPRECATION")
         val modo = if (Build.VERSION.SDK_INT >= 29) {
             WifiManager.WIFI_MODE_FULL_LOW_LATENCY
@@ -425,6 +554,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     override fun onStop() {
         super.onStop()
         relogio.removeCallbacks(confere)
+        paraSom()
+        area.removePrimaryClipChangedListener(mudouCopia)
         wifi?.let { if (it.isHeld) it.release() }
         wifi = null
         if (!isFinishing) relogio.postDelayed(abandona, 10_000)

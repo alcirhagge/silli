@@ -4,7 +4,9 @@
 
 use crate::aperto;
 use crate::config::aleatorio;
-use crate::entrada::{le_ack, CanalEnvio, Ev, CMD_DESCONECTAR};
+use crate::entrada::{le_ack, CanalEnvio, Ev, CMD_AUDIO, CMD_DESCONECTAR};
+use crate::som::{self, Som};
+use crate::texto::Texto;
 use crate::quadro::{desembala, CabQuadro};
 use crate::redes::SubRedes;
 use silli_ponto::{formata_codigo, Msg};
@@ -15,6 +17,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -90,6 +93,13 @@ pub struct Estado {
     pub mbps: f64,
     pub atraso_ms: f64,
     pub perdidos: u32,
+    /// O que o PC diz do som ("Áudio do sistema ativo"…); vazio = nada ainda.
+    pub som: String,
+    /// Situação do texto copiado (vazio = desligado neste celular).
+    pub texto: String,
+    /// Som: pacotes de 10 ms tocados e buracos cobertos pelo PLC.
+    pub som_tocados: u64,
+    pub som_preenchidos: u64,
 }
 
 pub struct Quadro {
@@ -123,11 +133,27 @@ impl Fila {
     }
 }
 
-#[derive(Default)]
 struct Comum {
     estado: Mutex<Estado>,
     fila: Mutex<Fila>,
     chegou: Condvar,
+    /// O app quer o som do PC.
+    ouvir: AtomicBool,
+    som: Mutex<Som>,
+    texto: Mutex<Texto>,
+}
+
+impl Default for Comum {
+    fn default() -> Self {
+        Self {
+            estado: Mutex::default(),
+            fila: Mutex::default(),
+            chegou: Condvar::new(),
+            ouvir: AtomicBool::new(false),
+            som: Mutex::default(),
+            texto: Mutex::new(Texto::novo(false, u32::from_le_bytes(aleatorio()))),
+        }
+    }
 }
 
 fn trava<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -159,6 +185,8 @@ fn limpa(s: &str) -> String {
 enum Cmd {
     Entrada(Ev),
     Encerrar,
+    /// Mudou o `ouvir`: avisa o PC.
+    Som,
 }
 
 pub struct Motor {
@@ -197,7 +225,48 @@ impl Motor {
     }
 
     pub fn estado(&self) -> Estado {
-        trava(&self.c.estado).clone()
+        let mut e = trava(&self.c.estado).clone();
+        e.texto = trava(&self.c.texto).situacao.clone();
+        let s = trava(&self.c.som);
+        (e.som_tocados, e.som_preenchidos) = (s.tocados, s.preenchidos);
+        e
+    }
+
+    /// Liga ou desliga o som do PC no celular (o PC fica mudo enquanto o som vem para cá).
+    pub fn ouvir(&self, sim: bool) {
+        if self.c.ouvir.swap(sim, Ordering::Relaxed) != sim {
+            if !sim {
+                trava(&self.c.som).zera();
+                trava(&self.c.estado).som.clear();
+            }
+            let _ = self.tx.send(Cmd::Som);
+        }
+    }
+
+    /// Próximos 10 ms de som (i16 estéreo, 48 kHz). false = nada agora (toque silêncio).
+    pub fn som(&self, saida: &mut [i16; som::AMOSTRAS]) -> bool {
+        self.c.ouvir.load(Ordering::Relaxed) && trava(&self.c.som).tira(saida)
+    }
+
+    /// Contadores do som: (recebidos, tocados, preenchidos pelo PLC, descartados).
+    pub fn medidas_som(&self) -> (u64, u64, u64, u64) {
+        let s = trava(&self.c.som);
+        (s.recebidos, s.tocados, s.preenchidos, s.descartados)
+    }
+
+    /// Liga ou desliga o texto copiado (só passa quando o PC também permite).
+    pub fn texto(&self, sim: bool) {
+        trava(&self.c.texto).liga(sim);
+    }
+
+    /// O app viu a área de transferência do celular mudar.
+    pub fn copiou(&self, texto: String) {
+        trava(&self.c.texto).copiou(texto);
+    }
+
+    /// Texto que veio do PC, para o app pôr na área de transferência (uma vez).
+    pub fn texto_recebido(&self) -> Option<String> {
+        trava(&self.c.texto).recebido.take()
     }
 
     pub fn entrada(&self, ev: Ev) {
@@ -350,6 +419,14 @@ fn roda(
                 Ok(Cmd::Entrada(ev)) => {
                     if conectado {
                         canal.empurra(ev);
+                    }
+                }
+                Ok(Cmd::Som) => {
+                    if conectado {
+                        canal.empurra(Ev::Controle {
+                            cmd: CMD_AUDIO,
+                            arg: som::flags(c.ouvir.load(Ordering::Relaxed)),
+                        });
                     }
                 }
                 Ok(Cmd::Encerrar) | Err(mpsc::TryRecvError::Disconnected) => {
@@ -509,6 +586,25 @@ fn roda(
                 EventoRx::Perdidos(n) => perdidos = perdidos.saturating_add(n),
                 EventoRx::Outro(b) => {
                     if rx.cifrado() {
+                        if let Some((fluxo, seq, opus)) = som::le(&b) {
+                            if c.ouvir.load(Ordering::Relaxed) {
+                                trava(&c.som).poe(fluxo, seq, opus);
+                            }
+                            continue;
+                        }
+                        if let Some(s) = som::le_estado(&b) {
+                            if c.ouvir.load(Ordering::Relaxed) {
+                                trava(&c.estado).som = s;
+                            }
+                            continue;
+                        }
+                        let mut respostas = Vec::new();
+                        if trava(&c.texto).chegou(&b, &mut respostas) {
+                            for p in respostas {
+                                rx.envia_ao_par(&p);
+                            }
+                            continue;
+                        }
                         if let Some((id, texto)) = le_chat(&b) {
                             let mut ack = vec![MAGIA[0], MAGIA[1], VERSAO, CHAT_ACK];
                             ack.extend_from_slice(&id.to_le_bytes());
@@ -599,6 +695,19 @@ fn roda(
         if !conectado && rx.cifrado() {
             conectado = true;
             c.aviso(Fase::Conectado, "");
+            if c.ouvir.load(Ordering::Relaxed) {
+                canal.empurra(Ev::Controle {
+                    cmd: CMD_AUDIO,
+                    arg: som::flags(true),
+                });
+            }
+        }
+        if conectado {
+            let mut saida = Vec::new();
+            trava(&c.texto).tick(agora, &mut saida);
+            for p in saida {
+                rx.envia_ao_par(&p);
+            }
         }
         if canal.saturou() {
             c.motivo(Motivo::Interrompida);
@@ -676,6 +785,7 @@ fn le_chat(p: &[u8]) -> Option<(u32, &str)> {
 mod testes {
     use super::*;
     use crate::entrada::{CMD_MONITOR, CMD_QUALIDADE};
+    use crate::som;
     use crate::rtp::Codec;
     use crate::simulador::{Opcoes, Simulador};
 
@@ -701,6 +811,85 @@ mod testes {
     /// A fila é fechada logo depois do estado final; nenhum quadro pode ter sido entregue.
     fn sem_video(m: &Motor) {
         assert!(m.quadro(Duration::from_secs(1)).is_err());
+    }
+
+    fn espera(o_que: &str, mut cond: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !cond() {
+            assert!(t.elapsed() < Duration::from_secs(10), "não aconteceu: {o_que}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Celular pede o som; o PC (simulado, como o Windows) manda Opus de 10 ms pela sessão
+    /// cifrada; sai tom de verdade. Desligando, o PC para de mandar.
+    #[test]
+    fn som_do_pc_toca_no_celular_e_para_quando_desliga() {
+        let sim = Simulador::sobe(Opcoes::default());
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        espera("conectar", || m.estado().fase == Fase::Conectado);
+        assert_eq!(sim.pacotes_de_som(), 0, "sem pedir, o PC não manda som");
+        m.ouvir(true);
+        let mut buf = [0i16; som::AMOSTRAS];
+        let mut energia = 0f64;
+        let t = Instant::now();
+        let mut tocados = 0;
+        while t.elapsed() < Duration::from_millis(1500) {
+            if m.som(&mut buf) {
+                tocados += 1;
+                energia += buf.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>();
+            } else {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let (recebidos, _, preenchidos, _) = m.medidas_som();
+        assert!(tocados > 80, "{tocados} pacotes tocados, {recebidos} recebidos");
+        assert!(preenchidos < 5, "{preenchidos} buracos no localhost");
+        assert!(energia / (tocados as f64 * som::AMOSTRAS as f64) > 1e6, "saiu silêncio");
+        m.ouvir(false);
+        std::thread::sleep(Duration::from_millis(400));
+        let parou = sim.pacotes_de_som();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(sim.pacotes_de_som(), parou, "o PC parou de mandar");
+        assert!(!m.som(&mut buf));
+    }
+
+    #[test]
+    fn texto_copiado_vai_e_volta_quando_os_dois_permitem() {
+        let sim = Simulador::sobe(Opcoes {
+            texto: true,
+            ..Opcoes::default()
+        });
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        m.texto(true);
+        espera("conectar", || m.estado().fase == Fase::Conectado);
+        espera("o PC dizer que permite", || m.estado().texto.contains("sincronizado"));
+        m.copiou("copiado no celular".into());
+        espera("chegar no PC", || {
+            sim.texto_do_celular().as_deref() == Some("copiado no celular")
+        });
+        let longo = "linha com acentuação\n".repeat(100);
+        sim.copia_no_pc(&longo);
+        let mut veio = None;
+        espera("chegar no celular", || {
+            veio = veio.take().or_else(|| m.texto_recebido());
+            veio.is_some()
+        });
+        assert_eq!(veio.as_deref(), Some(longo.as_str()));
+        assert_eq!(m.texto_recebido(), None, "entrega uma vez só");
+    }
+
+    #[test]
+    fn texto_copiado_desligado_no_pc_explica_onde_ligar() {
+        let sim = Simulador::sobe(Opcoes::default());
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        m.texto(true);
+        espera("conectar", || m.estado().fase == Fase::Conectado);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(m.estado().texto.contains("Ligue também no PC"), "{}", m.estado().texto);
+        m.copiou("não vai".into());
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(sim.texto_do_celular(), None);
     }
 
     #[test]

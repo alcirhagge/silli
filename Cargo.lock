@@ -2055,6 +2055,7 @@ dependencies = [
  "hkdf",
  "hmac",
  "jni 0.21.1",
+ "opus2",
  "sha2",
  "silli-ponto",
  "silli-transporte",

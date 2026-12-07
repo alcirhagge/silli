@@ -4,8 +4,8 @@
 use crate::entrada::{Ev, CMD_CTRL_ALT_DEL, CMD_MONITOR, CMD_QUALIDADE};
 use crate::motor::{Motor, Pedido};
 use crate::redes::SubRedes;
-use jni::objects::{JByteBuffer, JClass, JIntArray, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::objects::{JByteBuffer, JClass, JIntArray, JShortArray, JString};
+use jni::sys::{jboolean, jint, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -102,6 +102,10 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_estado(
                 e.perdidos.to_string(),
                 e.qualidade.map_or("-1".into(), |q| q.to_string()),
                 (e.motivo as u8).to_string(),
+                e.som,
+                e.texto,
+                e.som_tocados.to_string(),
+                e.som_preenchidos.to_string(),
             ]
             .join("\u{1f}")
         }
@@ -200,5 +204,86 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_evento(
     };
     if let Some(m) = motor(id) {
         m.entrada(ev);
+    }
+}
+
+/// Liga ou desliga o som do PC.
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_ouvir(
+    _e: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    sim: jboolean,
+) {
+    if let Some(m) = motor(id) {
+        m.ouvir(sim != JNI_FALSE);
+    }
+}
+
+/// Copia 10 ms de som (960 amostras i16, estéreo intercalado, 48 kHz) para `saida`.
+/// false = nada agora (o app toca silêncio).
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_som(
+    env: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    saida: JShortArray,
+) -> jboolean {
+    let Some(m) = motor(id) else {
+        return JNI_FALSE;
+    };
+    let mut buf = [0i16; crate::som::AMOSTRAS];
+    if !m.som(&mut buf) {
+        return JNI_FALSE;
+    }
+    match env.get_array_length(&saida) {
+        Ok(n) if n as usize >= buf.len() => {}
+        _ => return JNI_FALSE,
+    }
+    if env.set_short_array_region(&saida, 0, &buf).is_err() {
+        return JNI_FALSE;
+    }
+    JNI_TRUE
+}
+
+/// Liga ou desliga o texto copiado (só passa quando o PC também permite).
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_texto(
+    _e: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    sim: jboolean,
+) {
+    if let Some(m) = motor(id) {
+        m.texto(sim != JNI_FALSE);
+    }
+}
+
+/// O app viu a área de transferência do celular mudar.
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_copiou(
+    mut env: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    t: JString,
+) {
+    let t = texto(&mut env, &t);
+    if let Some(m) = motor(id) {
+        m.copiou(t);
+    }
+}
+
+/// Texto que veio do PC (uma vez); null = nada novo.
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_textoRecebido(
+    env: JNIEnv,
+    _c: JClass,
+    id: jlong,
+) -> jstring {
+    match motor(id).and_then(|m| m.texto_recebido()) {
+        Some(s) => env
+            .new_string(s)
+            .map_or(std::ptr::null_mut(), |s| s.into_raw()),
+        None => std::ptr::null_mut(),
     }
 }

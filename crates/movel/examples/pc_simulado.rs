@@ -2,6 +2,9 @@
 //! Uso: pc_simulado <video.h264 com AUD> <largura> <altura> [porta do ponto] [antigo]
 //! "antigo" = como o Build 18, que não troca a qualidade.
 //! Código 123 456 789, senha "teste-silli". Mostra na saída os toques e teclas recebidos.
+//! Som: manda um tom de 440 Hz quando o celular liga o som. Texto copiado: ligado; mostra o que
+//! chega do celular e, se aparecer o arquivo `copia-no-pc.txt` na pasta atual, "copia" o conteúdo
+//! dele no PC (e apaga o arquivo).
 use silli_movel::simulador::{Opcoes, Simulador, Video};
 
 /// Separa o Annex B em quadros pelo delimitador (NAL 9); com NAL 5 é quadro-chave.
@@ -45,11 +48,28 @@ fn main() {
         altura: a[2].parse().expect("altura"),
         video,
         pc_antigo: a.get(4).is_some_and(|x| x == "antigo"),
+        texto: true,
         mostra: true,
         ..Opcoes::default()
     });
     println!("ponto simulado em {}", sim.ponto);
+    let (mut visto, mut som) = (None, 0);
     loop {
-        std::thread::park();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let t = sim.texto_do_celular();
+        if t != visto {
+            println!("texto copiado no celular: {t:?}");
+            visto = t;
+        }
+        let n = sim.pacotes_de_som();
+        if n / 100 != som / 100 {
+            println!("som: {n} pacotes mandados");
+        }
+        som = n;
+        if let Ok(t) = std::fs::read_to_string("copia-no-pc.txt") {
+            let _ = std::fs::remove_file("copia-no-pc.txt");
+            println!("copiado no PC: {t:?}");
+            sim.copia_no_pc(&t);
+        }
     }
 }

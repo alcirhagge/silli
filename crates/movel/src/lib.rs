@@ -18,9 +18,27 @@ pub mod qualidade;
 #[allow(dead_code)]
 #[path = "../../tela/src/rtp.rs"]
 pub mod rtp;
+/// Chat e texto copiado (o mesmo protocolo do Windows).
+#[allow(dead_code)]
+#[path = "../../tela/src/social.rs"]
+pub mod social;
+/// `social::eh_extensao` também reconhece arquivos e a prévia do papel de parede; o celular não
+/// usa nenhum dos dois.
+mod transferencia {
+    pub fn le(_: &[u8]) -> Option<()> {
+        None
+    }
+}
+mod papel {
+    pub fn le(_: &[u8]) -> Option<()> {
+        None
+    }
+}
 
 pub mod motor;
 pub mod redes;
+pub mod som;
+pub mod texto;
 #[cfg(any(test, feature = "simulador"))]
 pub mod simulador;
 
