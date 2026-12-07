@@ -2,7 +2,30 @@
 //! cliques; cores, medidas e componentes vêm de `tema`.
 
 use super::*;
-use crate::tema::{self, principal, rotulo, secundario, subtitulo, texto, titulo};
+use crate::tema::{self, ferramenta, principal, rotulo, secundario, subtitulo, texto, titulo};
+
+/// Quanto da barra da sessão cabe à vista (o resto vai para o menu “Mais”).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Folga {
+    /// Celular ou janela bem fina: só “Mais” e “Encerrar sessão”.
+    Estreita,
+    /// Monitor, qualidade e tela cheia à vista; chat, arquivos e som no “Mais”.
+    Media,
+    /// Tudo numa linha.
+    Ampla,
+}
+
+impl Folga {
+    pub(super) fn de(largura: f32) -> Self {
+        if largura >= 1200.0 {
+            Self::Ampla
+        } else if largura >= tema::ESTREITA {
+            Self::Media
+        } else {
+            Self::Estreita
+        }
+    }
+}
 
 /// Espaço entre blocos.
 const BLOCO: f32 = 20.0;
@@ -102,7 +125,7 @@ impl AppSilli {
     }
 
     fn botao_chat(&mut self, ui: &mut egui::Ui) -> bool {
-        let r = ui.add(secundario("Chat").marcado(self.chat_aberto));
+        let r = ui.add(ferramenta("Chat").marcado(self.chat_aberto));
         if r.clicked() {
             self.chat_aberto = !self.chat_aberto;
             self.dono_chat = Some(r.id);
@@ -111,7 +134,7 @@ impl AppSilli {
     }
 
     fn botao_arquivos(&mut self, ui: &mut egui::Ui) {
-        let r = ui.add(secundario("Arquivos").marcado(self.transfer_aberto));
+        let r = ui.add(ferramenta("Arquivos").marcado(self.transfer_aberto));
         if r.clicked() {
             self.transfer_aberto = !self.transfer_aberto;
             self.dono_arquivos = Some(r.id);
@@ -329,7 +352,8 @@ impl AppSilli {
             .map_or_else(|| par.to_string(), |r| conexoes::nome(r).to_string())
     }
 
-    /// Barra da sessão (a mesma na janela e na tela cheia). “Encerrar sessão” está sempre à vista.
+    /// Barra da sessão (a mesma na janela e na tela cheia): uma linha só em tela de PC, com
+    /// “Encerrar sessão” sempre à vista. O que não cabe vai para o menu “Mais”.
     pub(super) fn barra(
         &mut self,
         ui: &mut egui::Ui,
@@ -353,36 +377,63 @@ impl AppSilli {
                 } else {
                     tema::estado(ui, tema::cor().texto, "Conectando…");
                 }
-                paragrafo(ui, rotulo(&resumo));
+                // Uma linha só: a barra não cresce em janela média; o texto inteiro aparece no mouse.
+                ui.add(egui::Label::new(rotulo(&resumo)).truncate());
             });
         };
-        let ampla = largura >= 1100.0;
-        if largura < tema::ESTREITA {
+        let folga = Folga::de(largura);
+        if folga == Folga::Estreita {
             ui.horizontal_top(|ui| {
                 self.marca(ui.ctx()).icone(ui, 40.0);
                 mostra_estado(ui);
             });
-            ui.horizontal_wrapped(|ui| self.acoes_fixas(ui, false, monitor, monitores));
+            tema::linha(ui, |ui| {
+                self.menu_mais(ui, folga, monitor, monitores);
+                self.botao_encerrar(ui);
+            });
         } else {
             tema::linha(ui, |ui| {
                 self.marca(ui.ctx()).icone(ui, 40.0);
                 let direita = egui::Layout::right_to_left(egui::Align::Center);
                 // Da direita para a esquerda: o que sobra fica para o estado, que quebra a linha.
                 ui.with_layout(direita, |ui| {
-                    self.acoes_fixas(ui, ampla, monitor, monitores);
+                    self.acoes(ui, folga, monitor, monitores);
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), mostra_estado);
                 });
             });
-        }
-        if self.mais_opcoes {
-            self.mais_acoes(ui, ampla, monitor, monitores);
         }
         if !aviso.is_empty() {
             paragrafo(ui, texto(frase(&aviso)));
         }
     }
 
-    fn acoes_fixas(&mut self, ui: &mut egui::Ui, ampla: bool, monitor: u8, monitores: u8) {
+    /// Da direita para a esquerda (por isso a ordem ao contrário dentro dos grupos).
+    fn acoes(&mut self, ui: &mut egui::Ui, folga: Folga, monitor: u8, monitores: u8) {
+        self.botao_encerrar(ui);
+        self.menu_mais(ui, folga, monitor, monitores);
+        tema::grupo(ui, |ui| {
+            self.botao_tela_cheia(ui);
+            tema::divisoria(ui);
+            self.menu_qualidade(ui);
+            if monitores > 1 {
+                tema::divisoria(ui);
+                self.menu_monitor(ui, monitor, monitores);
+            }
+        });
+        if folga == Folga::Ampla {
+            tema::grupo(ui, |ui| {
+                self.botao_som(ui);
+                tema::divisoria(ui);
+                self.botao_arquivos(ui);
+                tema::divisoria(ui);
+                if self.botao_chat(ui) {
+                    self.mouse_capturado = false;
+                }
+            });
+        }
+    }
+
+    fn botao_encerrar(&mut self, ui: &mut egui::Ui) {
         if ui
             .add(principal("Encerrar sessão"))
             .on_hover_text("O X só minimiza enquanto a sessão está ativa.")
@@ -390,71 +441,166 @@ impl AppSilli {
         {
             let _ = self.tx_cmd.send(Cmd::Encerrar);
         }
-        let mais = secundario("Mais opções").marcado(self.mais_opcoes);
-        if ui.add(mais).clicked() {
-            self.mais_opcoes = !self.mais_opcoes;
-        }
-        if ampla {
-            self.menu_qualidade(ui);
-            self.menu_monitor(ui, monitor, monitores);
-            self.botao_tela_cheia(ui);
+    }
+
+    fn botao_som(&mut self, ui: &mut egui::Ui) {
+        let ouvir = self.audio_cfg.ouvir;
+        let botao = ferramenta("Som")
+            .marcado(ouvir)
+            .descricao("Ouvir o som do outro PC");
+        let dica = if ouvir {
+            "Ouvindo o som do outro PC. Volume e “silenciar lá” ficam em Mais."
+        } else {
+            "Ouvir o som do outro PC (começa desligado por privacidade)."
+        };
+        if ui.add(botao).on_hover_text(dica).clicked() {
+            self.alterna_som();
         }
     }
 
-    fn mais_acoes(&mut self, ui: &mut egui::Ui, ampla: bool, monitor: u8, monitores: u8) {
+    fn alterna_som(&mut self) {
+        self.audio_cfg.ouvir = !self.audio_cfg.ouvir;
+        let _ = self.tx_cmd.send(Cmd::Audio(self.audio_cfg));
+    }
+
+    /// Tudo o que não está à vista: em janela estreita também chat, arquivos, som, monitor e
+    /// qualidade. Depois, o que se usa pouco: mouse, Ctrl+Alt+Del, ajustes, diagnóstico.
+    fn menu_mais(&mut self, ui: &mut egui::Ui, folga: Folga, monitor: u8, monitores: u8) {
+        // Só as fotos de teste ligam: fica aberto enquanto durar a cena (a janela muda de tamanho
+        // nos primeiros quadros e o botão "Mais" muda de lugar).
+        let abrir = self.abre_mais;
         let audio_antes = self.audio_cfg;
-        ui.horizontal_wrapped(|ui| {
-            if !ampla {
-                self.botao_tela_cheia(ui);
-                self.menu_monitor(ui, monitor, monitores);
-                self.menu_qualidade(ui);
-            }
-            self.botao_mouse(ui);
-            if self.botao_chat(ui) {
-                self.mouse_capturado = false;
-            }
-            self.botao_arquivos(ui);
-            let ouvir = self.audio_cfg.ouvir;
-            let nome = if ouvir {
-                "Áudio ligado"
-            } else {
-                "Ouvir áudio"
-            };
-            if ui
-                .add(secundario(nome).marcado(ouvir))
-                .on_hover_text("O áudio começa desligado por privacidade.")
-                .clicked()
-            {
-                self.audio_cfg.ouvir = !ouvir;
-            }
-            self.menu_opcoes(ui);
-            self.menu_diagnostico(ui);
-            if ui
-                .add(secundario("Ctrl+Alt+Del"))
-                .on_hover_text(
-                    "O Windows e a política do outro PC decidem se a sequência é permitida.",
-                )
-                .clicked()
-            {
-                self.manda(Ev::Controle {
-                    cmd: CMD_CTRL_ALT_DEL,
-                    arg: 0,
+        let mut clipboard_sync = self.clipboard_sync;
+        let botao = secundario("Mais").descricao("Mais opções da sessão");
+        tema::menu_aberto(ui, botao.seta(), abrir, |ui| {
+            let alto = (ui.ctx().content_rect().height() - 96.0).max(160.0);
+            egui::ScrollArea::vertical().max_height(alto).show(ui, |ui| {
+                ui.set_max_width(ui.available_width().min(340.0));
+                if folga != Folga::Ampla {
+                    let r = tema::item(ui, self.chat_aberto, "Chat");
+                    if r.clicked() {
+                        self.chat_aberto = !self.chat_aberto;
+                        self.dono_chat = Some(r.id);
+                        self.mouse_capturado = false;
+                        ui.close();
+                    }
+                    let r = tema::item(ui, self.transfer_aberto, "Arquivos");
+                    if r.clicked() {
+                        self.transfer_aberto = !self.transfer_aberto;
+                        self.dono_arquivos = Some(r.id);
+                        ui.close();
+                    }
+                    if tema::item(ui, self.audio_cfg.ouvir, "Ouvir o som do outro PC").clicked() {
+                        self.alterna_som();
+                    }
+                }
+                if folga == Folga::Estreita {
+                    if ui.add(tema::acao(ui, self.nome_tela_cheia())).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.alterna_tela_cheia(&ctx);
+                        ui.close();
+                    }
+                    if monitores > 1 {
+                        secao(ui, |ui| {
+                            ui.label(subtitulo("Monitor"));
+                        });
+                        self.itens_monitor(ui, monitor, monitores);
+                    }
+                    secao(ui, |ui| {
+                        ui.label(subtitulo("Qualidade"));
+                    });
+                    self.itens_qualidade(ui);
+                    ui.separator();
+                }
+                let mouse = if self.mouse_capturado {
+                    "Liberar mouse · Ctrl+Alt+L"
+                } else {
+                    "Capturar mouse · Ctrl+Alt+L"
+                };
+                if ui
+                    .add(tema::acao(ui, mouse))
+                    .on_hover_text("Prende o cursor e envia movimento relativo (para jogos e 3D).")
+                    .clicked()
+                {
+                    self.alterna_mouse(ui.ctx());
+                    ui.close();
+                }
+                if ui
+                    .add(tema::acao(ui, "Enviar Ctrl+Alt+Del"))
+                    .on_hover_text(
+                        "O Windows e a política do outro PC decidem se a sequência é permitida.",
+                    )
+                    .clicked()
+                {
+                    self.manda(Ev::Controle {
+                        cmd: CMD_CTRL_ALT_DEL,
+                        arg: 0,
+                    });
+                    ui.close();
+                }
+                ui.separator();
+                let audio = self.c.painel.lock().unwrap().audio.clone();
+                secao(ui, |ui| {
+                    ui.label(subtitulo("Som do outro PC"));
+                    ui.add_enabled_ui(self.audio_cfg.ouvir, |ui| {
+                        tema::marcador(ui, &mut self.audio_cfg.silenciar, "Silenciar o PC acessado")
+                            .on_hover_text("O som de lá volta ao normal ao desligar o som ou sair.");
+                        ui.horizontal(|ui| {
+                            ui.label(rotulo("Volume aqui"));
+                            let volume = egui::Slider::new(&mut self.audio_cfg.volume, 0.0..=1.0)
+                                .custom_formatter(|v, _| format!("{:.0} %", v * 100.0))
+                                .custom_parser(|t| {
+                                    let t = t.trim().trim_end_matches('%').trim();
+                                    t.parse::<f64>().ok().map(|v| v / 100.0)
+                                });
+                            let r = ui.add(volume);
+                            tema::mostra_foco(ui, &r);
+                        });
+                    });
+                    if !audio.is_empty() {
+                        paragrafo(ui, rotulo(audio));
+                    }
                 });
-            }
+                secao(ui, |ui| {
+                    ui.label(subtitulo("Texto copiado"));
+                    tema::marcador(ui, &mut clipboard_sync, "Sincronizar com o outro PC")
+                        .on_hover_text(
+                            "Só envia texto durante uma sessão cifrada; ative nos dois PCs. Arquivos usam a janela Arquivos.",
+                        );
+                    if !self.clipboard_status.is_empty() {
+                        paragrafo(ui, rotulo(&self.clipboard_status));
+                    }
+                });
+                ui.separator();
+                secao(ui, |ui| {
+                    egui::CollapsingHeader::new(subtitulo("Diagnóstico"))
+                        .id_salt("diagnostico_sessao")
+                        .show(ui, |ui| self.diagnostico(ui));
+                    egui::CollapsingHeader::new(subtitulo("Atualizações"))
+                        .id_salt("atualizacoes_sessao")
+                        .show(ui, |ui| self.opcoes_atualizacao(ui));
+                });
+            });
         });
         if self.audio_cfg != audio_antes {
             let _ = self.tx_cmd.send(Cmd::Audio(self.audio_cfg));
         }
+        if clipboard_sync != self.clipboard_sync {
+            self.define_sync_clipboard(clipboard_sync);
+        }
     }
 
-    fn botao_tela_cheia(&mut self, ui: &mut egui::Ui) {
-        let nome = if self.tela_cheia {
+    fn nome_tela_cheia(&self) -> &'static str {
+        if self.tela_cheia {
             "Sair da tela cheia"
         } else {
             "Tela cheia"
-        };
+        }
+    }
+
+    fn botao_tela_cheia(&mut self, ui: &mut egui::Ui) {
         if ui
-            .add(secundario(nome))
+            .add(ferramenta(self.nome_tela_cheia()))
             .on_hover_text("Ctrl+Alt+Enter")
             .clicked()
         {
@@ -463,21 +609,14 @@ impl AppSilli {
         }
     }
 
-    fn botao_mouse(&mut self, ui: &mut egui::Ui) {
+    fn alterna_mouse(&mut self, ctx: &egui::Context) {
         if self.mouse_capturado {
-            let r = ui.add(secundario("Liberar mouse"));
-            if r.on_hover_text("Ctrl+Alt+L").clicked() {
-                self.mouse_capturado = false;
-                self.captura_aviso_ate = 0.0;
-                self.ultima_pos = None;
-            }
-        } else if ui
-            .add(secundario("Capturar mouse"))
-            .on_hover_text("Prende o cursor e envia movimento relativo. Ctrl+Alt+L libera.")
-            .clicked()
-        {
+            self.mouse_capturado = false;
+            self.captura_aviso_ate = 0.0;
+            self.ultima_pos = None;
+        } else {
             self.mouse_capturado = true;
-            self.captura_aviso_ate = ui.ctx().input(|i| i.time) + 3.0;
+            self.captura_aviso_ate = ctx.input(|i| i.time) + 3.0;
             self.ultima_pos = None;
             if self.tela_cheia {
                 self.barra_ate = 0.0;
@@ -486,58 +625,26 @@ impl AppSilli {
     }
 
     fn menu_monitor(&mut self, ui: &mut egui::Ui, monitor: u8, monitores: u8) {
-        if monitores <= 1 {
-            return;
-        }
-        let botao = secundario(format!("Monitor {}", monitor + 1));
-        tema::menu(ui, botao, |ui| {
-            for i in 0..monitores {
-                if tema::item(ui, i == monitor, format!("Monitor {}", i + 1)).clicked() {
-                    if i != monitor {
-                        self.manda(Ev::Controle {
-                            cmd: CMD_MONITOR,
-                            arg: i as u16,
-                        });
-                    }
-                    ui.close();
+        let botao = ferramenta(format!("Monitor {}", monitor + 1)).seta();
+        tema::menu(ui, botao, |ui| self.itens_monitor(ui, monitor, monitores))
+            .on_hover_text("Ctrl+Alt+M: próximo monitor");
+    }
+
+    fn itens_monitor(&mut self, ui: &mut egui::Ui, monitor: u8, monitores: u8) {
+        for i in 0..monitores {
+            if tema::item(ui, i == monitor, format!("Monitor {}", i + 1)).clicked() {
+                if i != monitor {
+                    self.manda(Ev::Controle {
+                        cmd: CMD_MONITOR,
+                        arg: i as u16,
+                    });
                 }
+                ui.close();
             }
-        })
-        .on_hover_text("Ctrl+Alt+M: próximo monitor");
-    }
-
-    fn menu_opcoes(&mut self, ui: &mut egui::Ui) {
-        let mut clipboard_sync = self.clipboard_sync;
-        tema::menu(ui, secundario("Opções"), |ui| {
-            ui.label(subtitulo("Áudio do outro PC"));
-            ui.add_enabled_ui(self.audio_cfg.ouvir, |ui| {
-                tema::marcador(ui, &mut self.audio_cfg.silenciar, "Silenciar o PC acessado")
-                    .on_hover_text("O som de lá volta ao normal ao desligar o áudio ou sair.");
-                ui.label(rotulo("Volume aqui"));
-                let volume = egui::Slider::new(&mut self.audio_cfg.volume, 0.0..=1.0);
-                let r = ui.add(volume);
-                tema::mostra_foco(ui, &r);
-            });
-            let audio = self.c.painel.lock().unwrap().audio.clone();
-            if !audio.is_empty() {
-                paragrafo(ui, rotulo(audio));
-            }
-            ui.label(subtitulo("Texto copiado"));
-            tema::marcador(ui, &mut clipboard_sync, "Sincronizar texto copiado").on_hover_text(
-                "Só envia texto durante uma sessão cifrada; ative nos dois PCs. Arquivos usam a janela Arquivos.",
-            );
-            if !self.clipboard_status.is_empty() {
-                paragrafo(ui, rotulo(&self.clipboard_status));
-            }
-            ui.label(subtitulo("Atualizações"));
-            self.opcoes_atualizacao(ui);
-        });
-        if clipboard_sync != self.clipboard_sync {
-            self.define_sync_clipboard(clipboard_sync);
         }
     }
 
-    fn menu_diagnostico(&mut self, ui: &mut egui::Ui) {
+    fn diagnostico(&mut self, ui: &mut egui::Ui) {
         let (par, status, host, video, entrada) = {
             let p = self.c.painel.lock().unwrap();
             (
@@ -548,31 +655,47 @@ impl AppSilli {
                 p.telemetria_entrada.clone(),
             )
         };
-        tema::menu(ui, secundario("Diagnóstico"), |ui| {
-            if let Some(par) = par {
-                paragrafo(ui, rotulo(format!("PC remoto · {par}")));
+        if let Some(par) = par {
+            paragrafo(ui, rotulo(format!("PC remoto · {par}")));
+        }
+        paragrafo(ui, rotulo(status));
+        for (nome, valor) in [
+            ("Vídeo", video),
+            ("Anfitrião", host),
+            ("Mouse e teclado", entrada),
+        ] {
+            if !valor.is_empty() {
+                paragrafo(ui, rotulo(format!("{nome} · {valor}")));
             }
-            paragrafo(ui, rotulo(status));
-            for (nome, valor) in [
-                ("Vídeo", video),
-                ("Anfitrião", host),
-                ("Mouse e teclado", entrada),
-            ] {
-                if !valor.is_empty() {
-                    paragrafo(ui, rotulo(format!("{nome} · {valor}")));
-                }
-            }
-            if let Some(erro) = self.nv12.erro() {
-                paragrafo(ui, rotulo(format!("OpenGL: {erro}")).color(tema::cor().erro));
-            }
-            let mut cpu = self.c.decoder_cpu.load(Ordering::Relaxed);
-            if tema::marcador(ui, &mut cpu, "Decodificar pela CPU").changed() {
-                self.c.decoder_cpu.store(cpu, Ordering::Relaxed);
-            }
-        });
+        }
+        if let Some(erro) = self.nv12.erro() {
+            paragrafo(ui, rotulo(format!("OpenGL: {erro}")).color(tema::cor().erro));
+        }
+        let mut cpu = self.c.decoder_cpu.load(Ordering::Relaxed);
+        if tema::marcador(ui, &mut cpu, "Decodificar pela CPU").changed() {
+            self.c.decoder_cpu.store(cpu, Ordering::Relaxed);
+        }
+    }
+
+    fn rotulo_qualidade(&self) -> String {
+        let p = self.c.painel.lock().unwrap();
+        let esperou = p
+            .qualidade_pedida
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
+        let nome = qualidade::nivel(p.qualidade.into()).map_or("", |n| n.nome);
+        match p.qualidade_confirmada {
+            Some(n) if n == p.qualidade => format!("Qualidade: {nome}"),
+            _ if esperou => "Qualidade".into(),
+            _ => format!("Qualidade: {nome}…"),
+        }
     }
 
     fn menu_qualidade(&mut self, ui: &mut egui::Ui) {
+        let botao = ferramenta(self.rotulo_qualidade()).seta();
+        tema::menu(ui, botao, |ui| self.itens_qualidade(ui));
+    }
+
+    fn itens_qualidade(&mut self, ui: &mut egui::Ui) {
         let (codigo, atual, confirmada, esperou) = {
             let p = self.c.painel.lock().unwrap();
             let esperou = p
@@ -580,36 +703,27 @@ impl AppSilli {
                 .is_some_and(|t| t.elapsed() >= Duration::from_secs(4));
             (p.codigo, p.qualidade, p.qualidade_confirmada, esperou)
         };
-        let nome = qualidade::nivel(atual.into()).map_or("", |n| n.nome);
-        let botao = match confirmada {
-            Some(n) if n == atual => format!("Qualidade: {nome}"),
-            _ if esperou => "Qualidade".into(),
-            _ => format!("Qualidade: {nome}…"),
-        };
+        if esperou && confirmada.is_none() {
+            let aviso = "Para trocar a qualidade, atualize o outro PC para o Build 19 ou mais novo.";
+            secao(ui, |ui| paragrafo(ui, texto(aviso)));
+            return;
+        }
         let mut escolhida = None;
-        tema::menu(ui, secundario(botao), |ui| {
-            if esperou && confirmada.is_none() {
-                let aviso =
-                    "Para trocar a qualidade, atualize o outro PC para o Build 19 ou mais novo.";
-                paragrafo(ui, texto(aviso));
-                return;
+        for (i, n) in qualidade::NIVEIS.iter().enumerate() {
+            let linha = format!(
+                "{} · {} Mbps · até uns {} MB/min",
+                n.nome,
+                n.mbps,
+                n.mb_por_minuto()
+            );
+            if tema::item(ui, i == atual as usize, linha).clicked() {
+                escolhida = Some(i as u8);
+                ui.close();
             }
-            for (i, n) in qualidade::NIVEIS.iter().enumerate() {
-                let linha = format!(
-                    "{} · {} Mbps · até uns {} MB/min",
-                    n.nome,
-                    n.mbps,
-                    n.mb_por_minuto()
-                );
-                if tema::item(ui, i == atual as usize, linha).clicked() {
-                    escolhida = Some(i as u8);
-                    ui.close();
-                }
-            }
-            let dica =
-                "Se travar ou gastar muita internet, escolha uma menor. A escolha fica salva para este PC.";
-            paragrafo(ui, rotulo(dica));
-        });
+        }
+        let dica =
+            "Se travar ou gastar muita internet, escolha uma menor. A escolha fica salva para este PC.";
+        secao(ui, |ui| paragrafo(ui, rotulo(dica)));
         let Some(n) = escolhida.filter(|&n| n != atual || confirmada != Some(n)) else {
             return;
         };
@@ -1215,4 +1329,16 @@ impl AppSilli {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+/// Bloco de menu que não é item (títulos, marcadores, controles): começa onde começa o texto dos
+/// itens, com um respiro em cima.
+fn secao(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
+    let margem = egui::Margin {
+        left: 14,
+        right: 8,
+        top: 6,
+        bottom: 2,
+    };
+    egui::Frame::new().inner_margin(margem).show(ui, f);
 }

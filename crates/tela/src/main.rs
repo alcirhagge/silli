@@ -72,8 +72,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 23";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}23";
+const TITULO_APP: &str = "silli 0.1.0 - Build 24";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}24";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -1567,7 +1567,8 @@ struct AppSilli {
     configuracoes: bool,
     /// Até quando (s) o botão mostra "Copiado".
     copiado_ate: f64,
-    mais_opcoes: bool,
+    /// Mantém aberto o menu “Mais” da sessão (só nas fotos de teste).
+    abre_mais: bool,
     /// Quem abriu cada janela recebe o foco de volta quando ela fecha.
     dono_chat: Option<egui::Id>,
     dono_arquivos: Option<egui::Id>,
@@ -1678,7 +1679,7 @@ impl AppSilli {
             codigo_conferido: false,
             configuracoes: false,
             copiado_ate: 0.0,
-            mais_opcoes: false,
+            abre_mais: false,
             dono_chat: None,
             dono_arquivos: None,
             arquivos_estava_aberta: false,
@@ -2503,7 +2504,7 @@ mod testes_tela {
         fn ctx(app: &AppSilli) -> &egui::Context {
             app.c.ctx.get().unwrap()
         }
-        const CENAS: [(&str, [f32; 2], Muda); 23] = [
+        const CENAS: [(&str, [f32; 2], Muda); 24] = [
             ("inicial-1280", [1280.0, 760.0], |_| {}),
             ("inicial-1920", [1920.0, 1040.0], |_| {}),
             ("claro-1280", [1280.0, 760.0], |a| tema::define_escuro(ctx(a), false)),
@@ -2552,17 +2553,19 @@ mod testes_tela {
             ("menu-1280", [1280.0, 500.0], |_| {}),
             ("menu-fechado-1280", [1280.0, 500.0], |_| {}),
             ("sessao-mais-1280", [1280.0, 760.0], |a| {
-                a.mais_opcoes = true;
+                a.abre_mais = true;
                 a.chat_aberto = true;
             }),
             ("sessao-360", [360.0, 760.0], |a| {
-                a.mais_opcoes = false;
+                a.abre_mais = false;
                 a.chat_aberto = false;
             }),
-            ("sessao-mais-360", [360.0, 760.0], |a| a.mais_opcoes = true),
+            ("sessao-mais-360", [360.0, 760.0], |a| a.abre_mais = true),
+            // Janela média: monitor, qualidade e tela cheia à vista; chat, arquivos e som no "Mais".
+            ("sessao-mais-960", [960.0, 560.0], |a| a.abre_mais = true),
             // Para o README: as quatro conexões numa linha, sem nada aberto.
             ("vitrine-escuro", [1280.0, 720.0], |a| {
-                a.mais_opcoes = false;
+                a.abre_mais = false;
                 inicial(a, Tentativa::Parada, "");
                 a.campo_codigo.clear();
                 a.codigo_conferido = false;

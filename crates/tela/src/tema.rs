@@ -427,6 +427,9 @@ enum Tipo {
     Secundario,
     /// Linha de menu: sem contorno, texto à esquerda, fundo de destaque no mouse.
     Item,
+    /// Dentro de um `grupo` da barra: sem contorno próprio (o grupo tem um só), fundo de
+    /// destaque no mouse.
+    Ferramenta,
 }
 
 /// Botão do manual. Desabilitar com `ui.add_enabled(false, …)`.
@@ -438,6 +441,8 @@ pub struct Botao {
     tipo: Tipo,
     largura: Option<f32>,
     marcado: Option<bool>,
+    /// Abre um menu: desenha a seta para baixo depois do texto.
+    seta: bool,
 }
 
 pub fn principal(rotulo: impl Into<String>) -> Botao {
@@ -448,6 +453,11 @@ pub fn secundario(rotulo: impl Into<String>) -> Botao {
     Botao::novo(Tipo::Secundario, rotulo)
 }
 
+/// Botão de barra, para pôr dentro de um `grupo`.
+pub fn ferramenta(rotulo: impl Into<String>) -> Botao {
+    Botao::novo(Tipo::Ferramenta, rotulo)
+}
+
 impl Botao {
     fn novo(tipo: Tipo, rotulo: impl Into<String>) -> Self {
         Self {
@@ -456,7 +466,14 @@ impl Botao {
             tipo,
             largura: None,
             marcado: None,
+            seta: false,
         }
+    }
+
+    /// Abre um menu (seta para baixo depois do texto).
+    pub fn seta(mut self) -> Self {
+        self.seta = true;
+        self
     }
 
     pub fn largura(mut self, largura: f32) -> Self {
@@ -483,11 +500,14 @@ impl egui::Widget for Botao {
         let ligado = ui.is_enabled();
         let principal = self.tipo == Tipo::Principal;
         let item = self.tipo == Tipo::Item;
+        let ferramenta = self.tipo == Tipo::Ferramenta;
+        // Seta de menu: 8 px de desenho + 6 px de folga depois do texto.
+        let seta = if self.seta { 14.0 } else { 0.0 };
         let (fundo, letra) = match (ligado, self.tipo, self.marcado) {
             (false, ..) => (p.indisponivel, p.indisponivel_texto),
             (true, Tipo::Principal, _) => (p.principal, p.principal_texto),
             (true, _, Some(true)) => (p.destaque, p.texto),
-            (true, Tipo::Item, _) => (Color32::TRANSPARENT, p.texto),
+            (true, Tipo::Item | Tipo::Ferramenta, _) => (Color32::TRANSPARENT, p.texto),
             (true, Tipo::Secundario, _) => (p.superficie, p.texto),
         };
         // Rótulo longo quebra a linha em vez de sair da tela.
@@ -498,7 +518,7 @@ impl egui::Widget for Botao {
             self.rotulo.clone(),
             negrito(14.0),
             letra,
-            (largura_max - 2.0 * lado).max(1.0),
+            (largura_max - 2.0 * lado - seta).max(1.0),
         );
         for s in &mut trabalho.sections {
             s.format.line_height = Some(20.0);
@@ -506,8 +526,14 @@ impl egui::Widget for Botao {
         let letras = ui.fonts_mut(|f| f.layout_job(trabalho));
         let largura = self
             .largura
-            .unwrap_or((letras.size().x + 2.0 * lado).max(ALTURA));
-        let altura = (letras.size().y + 16.0).max(ALTURA);
+            .unwrap_or((letras.size().x + 2.0 * lado + seta).max(ALTURA));
+        // Dentro do grupo: a moldura (2 px de folga + 1 px de contorno em cima e embaixo) completa
+        // a altura dos outros botões.
+        let altura = if ferramenta {
+            (letras.size().y + 10.0).max(ALTURA - 6.0)
+        } else {
+            (letras.size().y + 16.0).max(ALTURA)
+        };
         // O espaço do relevo é reservado sempre, para nada pular de lugar.
         let relevo = if principal { RELEVO } else { 0.0 };
         let (area, r) =
@@ -535,7 +561,7 @@ impl egui::Widget for Botao {
             area.min + egui::vec2(0.0, descida),
             egui::vec2(largura, altura),
         );
-        let raio = CornerRadius::same(RAIO);
+        let raio = CornerRadius::same(if ferramenta { RAIO - 2 } else { RAIO });
         if principal && ligado && !(reduzido && pressionado) {
             let sombra = egui::Rect::from_min_size(
                 area.min + egui::vec2(0.0, RELEVO),
@@ -543,7 +569,7 @@ impl egui::Widget for Botao {
             );
             ui.painter().rect_filled(sombra, raio, p.relevo);
         }
-        let fundo = if item && ligado && r.hovered() {
+        let fundo = if (item || ferramenta) && ligado && r.hovered() {
             p.destaque
         } else {
             fundo
@@ -556,9 +582,22 @@ impl egui::Widget for Botao {
         let onde = if item {
             egui::pos2(face.left() + lado, face.center().y - letras.size().y / 2.0)
         } else {
-            face.center() - letras.size() / 2.0
+            face.center() - letras.size() / 2.0 - egui::vec2(seta / 2.0, 0.0)
         };
-        if ligado && r.hovered() && !item {
+        if self.seta {
+            // "v" de 8 × 4 px logo depois do texto.
+            let x = onde.x + letras.size().x + 6.0;
+            let y = face.center().y - 1.0;
+            let traco = Stroke::new(1.5, letra);
+            let pontos = [
+                egui::pos2(x, y - 2.0),
+                egui::pos2(x + 4.0, y + 2.0),
+                egui::pos2(x + 8.0, y - 2.0),
+            ];
+            ui.painter().line_segment([pontos[0], pontos[1]], traco);
+            ui.painter().line_segment([pontos[1], pontos[2]], traco);
+        }
+        if ligado && r.hovered() && !item && !ferramenta {
             for linha in &letras.rows {
                 let l = linha.rect().translate(onde.to_vec2());
                 ui.painter()
@@ -574,16 +613,53 @@ impl egui::Widget for Botao {
     }
 }
 
+/// Botões de barra lado a lado numa moldura só, com uma divisória fina entre eles. Use
+/// `ferramenta(...)` dentro e `divisoria` entre um e outro.
+pub fn grupo<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let p = cor();
+    Frame::new()
+        .stroke(Stroke::new(1.0, p.contorno))
+        .corner_radius(CornerRadius::same(RAIO))
+        .inner_margin(2)
+        .show(ui, |ui| {
+            // Herda a linha de quem chama (inclusive da direita para a esquerda); um
+            // `horizontal` aqui reservaria 36 px de altura dentro de 32 e desceria o grupo.
+            ui.spacing_mut().item_spacing.x = 2.0;
+            f(ui)
+        })
+        .inner
+}
+
+/// Traço vertical entre dois botões de um `grupo`.
+pub fn divisoria(ui: &mut egui::Ui) {
+    let (area, _) = ui.allocate_exact_size(egui::vec2(1.0, ALTURA - 18.0), egui::Sense::hover());
+    ui.painter()
+        .vline(area.center().x, area.y_range(), Stroke::new(1.0, cor().borda));
+}
+
 /// Botão que abre um menu. O menu aparece acima da tela, com sombra.
 pub fn menu(
     ui: &mut egui::Ui,
     botao: Botao,
     conteudo: impl FnOnce(&mut egui::Ui),
 ) -> egui::Response {
+    menu_aberto(ui, botao, false, conteudo)
+}
+
+/// `menu` que já se abre quando `abrir` é true (ex.: as fotos de teste).
+pub fn menu_aberto(
+    ui: &mut egui::Ui,
+    botao: Botao,
+    abrir: bool,
+    conteudo: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
     let r = ui.add(botao);
     // Fecha com Esc, ao clicar fora ou quando o item escolhido chama `ui.close()`.
     let fecha = egui::PopupCloseBehavior::CloseOnClickOutside;
-    let menu = egui::Popup::menu(&r).close_behavior(fecha).gap(6.0);
+    let mut menu = egui::Popup::menu(&r).close_behavior(fecha).gap(6.0);
+    if abrir {
+        menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+    }
     menu.show(|ui| {
         ui.set_max_width(FORMULARIO.min(ui.ctx().content_rect().width() - 48.0));
         // O egui justifica o texto dos menus; aqui ele fica alinhado à esquerda.
