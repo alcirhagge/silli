@@ -48,18 +48,28 @@ object Nativo {
         val som: String,
         /** Situação do texto copiado (vazio = desligado). */
         val texto: String,
+        /** Modo gamer (`CONTROLE_*`) e o motivo, se o PC recusou. */
+        val controle: Int,
+        val controleErro: String,
     )
+
+    /** Modo gamer: `Estado::controle` em motor.rs. */
+    const val CONTROLE_DESLIGADO = 0
+    const val CONTROLE_ESPERANDO = 1
+    const val CONTROLE_PRONTO = 2
+    const val CONTROLE_SEM_DRIVER = 3
+    const val CONTROLE_ERRO = 4
 
     /** null = essa sessão não existe mais (ex.: o Android reiniciou o app). */
     fun le(id: Long): Estado? {
         val c = estado(id).split('\u001f')
-        if (c.size != 16) return null
+        if (c.size != 18) return null
         var medidas = "${c[6]} qps · ${c[7]} Mbps · atraso extra ${c[8]} ms · ${c[9]} perdidos"
         // Som: cada pacote são 10 ms; "preenchidos" = pedaços que não chegaram e o Opus cobriu.
         if (c[14] != "0") medidas += " · som ${c[14].toLong() / 100} s, ${c[15]} preenchidos"
         return Estado(
             c[0].toInt(), c[1], c[2], c[3], c[4], c[5], medidas, c[10].toInt(), c[11].toInt(),
-            c[12], c[13],
+            c[12], c[13], c[16].toInt(), c[17],
         )
     }
 
@@ -98,4 +108,12 @@ object Nativo {
 
     @JvmStatic
     external fun textoRecebido(id: Long): String?
+
+    /** Modo gamer: o PC pluga (ou tira) um controle de Xbox. */
+    @JvmStatic
+    external fun controle(id: Long, liga: Boolean)
+
+    /** Estado do controle: botões do XInput, gatilhos 0–15 (esquerdo embaixo) e eixos ±127. */
+    @JvmStatic
+    external fun manete(id: Long, botoes: Int, gatilhos: Int, lx: Int, ly: Int, rx: Int, ry: Int)
 }

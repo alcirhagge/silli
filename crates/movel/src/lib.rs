@@ -7,6 +7,9 @@
 #[path = "../../tela/src/aperto.rs"]
 pub mod aperto;
 #[allow(dead_code)]
+#[path = "../../tela/src/controle.rs"]
+pub mod controle;
+
 #[path = "../../tela/src/entrada.rs"]
 pub mod entrada;
 #[allow(dead_code)]

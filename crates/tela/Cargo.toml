@@ -21,6 +21,8 @@ getrandom = "0.4"
 x25519-dalek = { version = "3", features = ["static_secrets"] }
 ed25519-dalek = "3"
 hkdf = "0.13"
+# Controle de Xbox virtual (modo gamer do celular); precisa do driver ViGEmBus no PC.
+vigem-client = "0.1.4"
 
 [dev-dependencies]
 egui_kittest = { version = "0.37", default-features = false }

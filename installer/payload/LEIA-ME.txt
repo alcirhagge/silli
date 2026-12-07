@@ -1,8 +1,10 @@
-﻿silli 0.1.0 — Build 24 — Windows x64
+﻿silli 0.1.0 — Build 25 — Windows x64
 
-Instale a Build 24 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
+Instale a Build 25 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
 
 Barra da sessão: uma linha só. Chat, Arquivos e Som; Monitor, Qualidade e Tela cheia; Mais; e Encerrar sessão, sempre à vista. Em Mais ficam a captura do mouse, Ctrl+Alt+Del, o volume, o texto copiado, o diagnóstico e as atualizações. Em janela menor, o que não cabe também vai para Mais.
+
+Modo gamer: no app silli do celular (versão 0.8.0 ou mais nova), toque em Modo gamer. O celular vira um controle de Xbox com analógicos, gatilhos e todos os botões, e os jogos do PC acessado o enxergam como um controle de verdade. O instalador põe o driver do controle (ViGEmBus 1.22.0, da Nefarius, assinado digitalmente) se ele ainda não existir; a licença está na pasta licenses. Sem notícia do celular por 1 segundo, o controle solta tudo; ao sair do modo gamer ou encerrar a sessão, ele é desligado do PC.
 
 Áudio: na barra da sessão, clique em Som. Em Mais, Silenciar o PC acessado vem marcado: você escuta aqui enquanto os alto-falantes de lá ficam mudos. Ao desligar o áudio ou desconectar normalmente, o estado anterior de mute é restaurado. O volume do menu ajusta somente o que você escuta. A captura usa a saída padrão do Windows, sem microfone.
 

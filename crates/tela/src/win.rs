@@ -287,7 +287,7 @@ impl InjetorAtivo {
                 desce,
             } => input_tecla(scan, estendida, desce, false),
             Ev::Texto { utf16, desce } => input_tecla(utf16, false, desce, true),
-            Ev::Controle { .. } => return None,
+            Ev::Controle { .. } | Ev::Manete { .. } => return None,
         };
         let estado = envia(&[entrada]);
         if estado == EstadoEntrada::Entregue {

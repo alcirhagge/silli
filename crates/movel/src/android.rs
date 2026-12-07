@@ -106,6 +106,8 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_estado(
                 e.texto,
                 e.som_tocados.to_string(),
                 e.som_preenchidos.to_string(),
+                e.controle.to_string(),
+                e.controle_erro,
             ]
             .join("\u{1f}")
         }
@@ -217,6 +219,43 @@ pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_ouvir(
 ) {
     if let Some(m) = motor(id) {
         m.ouvir(sim != JNI_FALSE);
+    }
+}
+
+/// Modo gamer: pede (ou tira) o controle de Xbox no PC.
+#[no_mangle]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_controle(
+    _e: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    liga: jboolean,
+) {
+    if let Some(m) = motor(id) {
+        m.controle(liga != JNI_FALSE);
+    }
+}
+
+/// Estado do controle: botões do XInput, gatilhos 0–15 (esquerdo no nibble baixo) e eixos ±127.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_cloud_darkrevove_silli_Nativo_manete(
+    _e: JNIEnv,
+    _c: JClass,
+    id: jlong,
+    botoes: jint,
+    gatilhos: jint,
+    lx: jint,
+    ly: jint,
+    rx: jint,
+    ry: jint,
+) {
+    let eixo = |v: jint| v.clamp(-127, 127) as i8;
+    if let Some(m) = motor(id) {
+        m.manete(
+            botoes as u16,
+            gatilhos.clamp(0, 255) as u8,
+            [eixo(lx), eixo(ly), eixo(rx), eixo(ry)],
+        );
     }
 }
 

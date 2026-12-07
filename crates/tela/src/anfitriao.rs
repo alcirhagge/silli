@@ -5,7 +5,7 @@ use crate::aperto::{self, Identidade};
 use crate::config::Config;
 use crate::entrada::{
     le_entrada, pacote_ack, CanalRecebe, Ev, CMD_AUDIO, CMD_CTRL_ALT_DEL, CMD_DESCONECTAR,
-    CMD_DIAGNOSTICO_ENTRADA, CMD_MONITOR, CMD_QUALIDADE,
+    CMD_CONTROLE, CMD_DIAGNOSTICO_ENTRADA, CMD_MONITOR, CMD_QUALIDADE,
 };
 use crate::registro;
 
@@ -127,6 +127,8 @@ pub fn sessao(
     let mut chat_vistos: VecDeque<u32> = VecDeque::new();
     let mut telemetria_enviada = String::new();
     let mut proximo_diagnostico_entrada: Option<Instant> = None;
+    // Modo gamer: some (e desconecta do Windows) junto com a sessão.
+    let mut manete: Option<crate::manete::Manete> = None;
     loop {
         em.bombeia()?;
         for packet in som.drain() {
@@ -168,6 +170,7 @@ pub fn sessao(
         }
         let mut switch = None;
         let mut pede_qualidade = None;
+        let mut pede_controle: Option<bool> = None;
         while let Some(b) = em.outros.pop_front() {
             if em.cifrado() {
                 match crate::social::le(&b) {
@@ -238,6 +241,19 @@ pub fn sessao(
                             em.envia_cru(&pacote_ack(ack));
                             return Ok(());
                         }
+                        Ev::Controle {
+                            cmd: CMD_CONTROLE,
+                            arg,
+                        } => pede_controle = Some(arg != 0),
+                        Ev::Manete {
+                            botoes,
+                            gatilhos,
+                            eixos,
+                        } => {
+                            if let Some(m) = &mut manete {
+                                m.atualiza(botoes, gatilhos, eixos);
+                            }
+                        }
                         Ev::Controle { .. } => {}
                         ev => {
                             if let Some(inj) = &mut injetor {
@@ -260,6 +276,33 @@ pub fn sessao(
                 resultado.texto()
             )));
             proximo_diagnostico_entrada = Some(Instant::now() + Duration::from_secs(1));
+        }
+        if let Some(liga) = pede_controle {
+            use crate::controle::Situacao;
+            let situacao = match (liga, manete.is_some()) {
+                (false, _) => {
+                    manete = None;
+                    Situacao::Desligado
+                }
+                (true, true) => Situacao::Pronto,
+                (true, false) => match crate::manete::Manete::liga() {
+                    Ok(m) => {
+                        manete = Some(m);
+                        Situacao::Pronto
+                    }
+                    Err(s) => s,
+                },
+            };
+            if let Situacao::SemDriver | Situacao::Erro(_) = &situacao {
+                crate::registro::conexao(&format!("modo gamer: {situacao:?}"));
+            }
+            let msg = crate::servico::mensagem(&crate::controle::mensagem(&situacao));
+            for _ in 0..3 {
+                em.envia_cru(&msg);
+            }
+        }
+        if let Some(m) = &mut manete {
+            m.confere(Instant::now());
         }
         if let Some((arg, n)) =
             pede_qualidade.and_then(|arg| crate::qualidade::nivel(arg).map(|n| (arg, n)))

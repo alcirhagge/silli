@@ -4,7 +4,8 @@
 
 use crate::aperto;
 use crate::config::aleatorio;
-use crate::entrada::{le_ack, CanalEnvio, Ev, CMD_AUDIO, CMD_DESCONECTAR};
+use crate::controle::{self, Situacao};
+use crate::entrada::{le_ack, CanalEnvio, Ev, CMD_AUDIO, CMD_CONTROLE, CMD_DESCONECTAR};
 use crate::som::{self, Som};
 use crate::texto::Texto;
 use crate::quadro::{desembala, CabQuadro};
@@ -100,7 +101,21 @@ pub struct Estado {
     /// Som: pacotes de 10 ms tocados e buracos cobertos pelo PLC.
     pub som_tocados: u64,
     pub som_preenchidos: u64,
+    /// Modo gamer (ver `CONTROLE_*`) e, se o PC recusou, o motivo dele.
+    pub controle: u8,
+    pub controle_erro: String,
 }
+
+/// `Estado::controle`: desligado neste celular.
+pub const CONTROLE_DESLIGADO: u8 = 0;
+/// Pedido, sem resposta ainda (PC antigo nunca responde).
+pub const CONTROLE_ESPERANDO: u8 = 1;
+/// O controle de Xbox está plugado no PC: os comandos do controle passam.
+pub const CONTROLE_PRONTO: u8 = 2;
+/// Falta o driver ViGEmBus no PC.
+pub const CONTROLE_SEM_DRIVER: u8 = 3;
+/// O driver recusou (`Estado::controle_erro`).
+pub const CONTROLE_ERRO: u8 = 4;
 
 pub struct Quadro {
     pub cab: CabQuadro,
@@ -271,6 +286,35 @@ impl Motor {
 
     pub fn entrada(&self, ev: Ev) {
         let _ = self.tx.send(Cmd::Entrada(ev));
+    }
+
+    /// Liga ou desliga o modo gamer (o PC pluga ou tira o controle de Xbox).
+    pub fn controle(&self, liga: bool) {
+        {
+            let mut e = trava(&self.c.estado);
+            e.controle = if liga {
+                CONTROLE_ESPERANDO
+            } else {
+                CONTROLE_DESLIGADO
+            };
+            e.controle_erro.clear();
+        }
+        self.entrada(Ev::Controle {
+            cmd: CMD_CONTROLE,
+            arg: liga as u16,
+        });
+    }
+
+    /// Estado do controle. Só passa depois que o PC disse que o controle está plugado: um PC
+    /// antigo não conhece o evento.
+    pub fn manete(&self, botoes: u16, gatilhos: u8, eixos: [i8; 4]) {
+        if trava(&self.c.estado).controle == CONTROLE_PRONTO {
+            self.entrada(Ev::Manete {
+                botoes,
+                gatilhos,
+                eixos,
+            });
+        }
     }
 
     pub fn encerra(&self) {
@@ -621,6 +665,17 @@ fn roda(
                         if let Some(m) = le_mensagem(&b) {
                             if let Some(n) = crate::qualidade::le_confirmacao(m) {
                                 trava(&c.estado).qualidade = n;
+                            } else if let Some(s) = controle::le_mensagem(m) {
+                                let mut e = trava(&c.estado);
+                                // Resposta atrasada depois de desligar aqui não religa nada.
+                                if e.controle != CONTROLE_DESLIGADO {
+                                    (e.controle, e.controle_erro) = match s {
+                                        Situacao::Pronto => (CONTROLE_PRONTO, String::new()),
+                                        Situacao::SemDriver => (CONTROLE_SEM_DRIVER, String::new()),
+                                        Situacao::Erro(t) => (CONTROLE_ERRO, limpa(&t)),
+                                        Situacao::Desligado => (CONTROLE_DESLIGADO, String::new()),
+                                    };
+                                }
                             } else if !m.starts_with("VIDEO:") && !m.starts_with("ENTRADA:") {
                                 c.recado(m);
                             }
@@ -977,6 +1032,70 @@ mod testes {
             }
         }
         assert_eq!(m.estado().recado_n, 0, "{}", m.estado().recado);
+    }
+
+    fn conectado(m: &Motor) {
+        assert!(m.quadro(Duration::from_secs(10)).unwrap().is_some());
+        let t = Instant::now();
+        while m.estado().fase != Fase::Conectado {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn manetes(evs: &[Ev]) -> Vec<Ev> {
+        evs.iter()
+            .copied()
+            .filter(|e| matches!(e, Ev::Manete { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn controle_so_passa_depois_que_o_pc_pluga() {
+        let sim = Simulador::sobe(Opcoes::default());
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        conectado(&m);
+        // Antes de pedir: nada vai ao PC.
+        m.manete(controle::botao::A, 0, [0; 4]);
+        m.controle(true);
+        assert_eq!(m.estado().controle, CONTROLE_ESPERANDO);
+        let t = Instant::now();
+        while m.estado().controle != CONTROLE_PRONTO {
+            assert!(t.elapsed() < Duration::from_secs(5), "{:?}", m.estado());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let apertado = Ev::Manete {
+            botoes: controle::botao::B | controle::botao::LB,
+            gatilhos: 0xF0,
+            eixos: [127, -127, 5, -5],
+        };
+        m.manete(controle::botao::B | controle::botao::LB, 0xF0, [127, -127, 5, -5]);
+        m.controle(false);
+        assert_eq!(m.estado().controle, CONTROLE_DESLIGADO);
+        m.manete(controle::botao::Y, 0, [0; 4]);
+        m.entrada(Ev::Roda { dy: 120, dx: 0 });
+        let evs = sim.espera_eventos(4);
+        assert_eq!(manetes(&evs), vec![apertado], "{evs:?}");
+        assert!(evs.contains(&Ev::Roda { dy: 120, dx: 0 }));
+        assert_eq!(m.estado().recado_n, 0, "{}", m.estado().recado);
+    }
+
+    #[test]
+    fn pc_antigo_nunca_recebe_o_controle() {
+        let sim = Simulador::sobe(Opcoes {
+            pc_antigo: true,
+            ..Opcoes::default()
+        });
+        let m = Motor::conecta(pedido(&sim, "abcd-efgh")).unwrap();
+        conectado(&m);
+        m.controle(true);
+        std::thread::sleep(Duration::from_millis(500));
+        m.manete(controle::botao::A, 0, [0; 4]);
+        m.entrada(Ev::Roda { dy: 120, dx: 0 });
+        let evs = sim.espera_eventos(2);
+        assert!(evs.contains(&Ev::Roda { dy: 120, dx: 0 }), "{evs:?}");
+        assert!(manetes(&evs).is_empty(), "{evs:?}");
+        assert_eq!(m.estado().controle, CONTROLE_ESPERANDO);
     }
 
     #[test]

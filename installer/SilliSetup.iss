@@ -6,7 +6,7 @@
 AppId={{7E7CFA0A-00DF-40AC-83D4-2147A827E746}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
-AppVerName=silli 0.1.0 - Build 24
+AppVerName=silli 0.1.0 - Build 25
 AppPublisher=Silli
 AppPublisherURL=https://darkrevove.cloud/silli/
 DefaultDirName={autopf}\Silli
@@ -16,7 +16,7 @@ SetupIconFile=..\silli\icones\silli.ico
 UninstallDisplayIcon={app}\silli.exe
 LicenseFile=payload\FFmpeg-LICENSE.txt
 OutputDir=output
-OutputBaseFilename=Silli-Setup-Windows-x64-Build24
+OutputBaseFilename=Silli-Setup-Windows-x64-Build25
 Compression=lzma2/ultra64
 SolidCompression=yes
 WizardStyle=modern
@@ -25,7 +25,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 UsePreviousAppDir=yes
 DisableProgramGroupPage=yes
-VersionInfoVersion=0.1.0.24
+VersionInfoVersion=0.1.0.25
 VersionInfoCompany=Silli
 VersionInfoDescription=Silli Windows x64 Installer
 VersionInfoProductName=Silli
@@ -57,6 +57,11 @@ Source: "payload\licenses\OpenH264-LICENSE.txt"; DestDir: "{app}\licenses"; Flag
 Source: "payload\licenses\Opus-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\licenses\opus2-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "payload\licenses\libopus_sys-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+Source: "payload\licenses\ViGEmBus-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
+; Driver do controle de Xbox virtual (modo gamer do celular). Instalador oficial e assinado
+; (Nefarius Software Solutions e.U.), de github.com/nefarius/ViGEmBus/releases/tag/v1.22.0,
+; SHA-256 89220A7865076B342892F98865F3499FB7C4CFD673159E89D352C360FD014C6A. Fica fora do git.
+Source: "vigem\ViGEmBus_1.22.0_x64_x86_arm64.exe"; Flags: dontcopy
 
 [InstallDelete]
 ; Remove the standalone FFmpeg binary shipped by older releases; current builds use the bundled libav DLLs.
@@ -88,6 +93,32 @@ var
   BackupPath: String;
   BackupCriado: Boolean;
   ConfiguracaoOk: Boolean;
+
+const
+  VIGEM_SETUP = 'ViGEmBus_1.22.0_x64_x86_arm64.exe';
+
+function ViGEmInstalado: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
+end;
+
+{ Modo gamer: sem o driver o silli funciona igual; o celular avisa que ele falta. }
+procedure InstalaDriverDoControle;
+var
+  ResultCode: Integer;
+begin
+  if ViGEmInstalado then
+  begin
+    Log('ViGEmBus já instalado.');
+    exit;
+  end;
+  WizardForm.StatusLabel.Caption := 'Instalando o driver do controle (modo gamer do celular)...';
+  ExtractTemporaryFile(VIGEM_SETUP);
+  if Exec(ExpandConstant('{tmp}\' + VIGEM_SETUP), '/exenoui /qn /norestart', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+    Log('ViGEmBus: instalador terminou com o código ' + IntToStr(ResultCode))
+  else
+    Log('ViGEmBus: o instalador não iniciou (' + SysErrorMessage(ResultCode) + ')');
+end;
 
 procedure RestauraVersaoAnterior;
 var
@@ -195,6 +226,9 @@ begin
         FailureMessage := FailureMessage + #13#10#13#10 + 'Não foi possível concluir a reversão automática. Log do desinstalador: ' + GetEnv('TEMP') + '\Silli-rollback-uninstall.log';
       MsgBox(FailureMessage + DiagnosticDetails(ErrorPath), mbError, MB_OK);
     end;
+
+    if ConfiguracaoOk then
+      InstalaDriverDoControle;
 
     if ConfiguracaoOk and BackupCriado and FileExists(BackupPath) then
     begin

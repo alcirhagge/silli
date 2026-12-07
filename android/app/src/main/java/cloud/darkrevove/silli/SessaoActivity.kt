@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.ConnectivityManager
@@ -70,6 +71,16 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var botaoQualidade: Visual.Botao
     private lateinit var botaoSom: Visual.Botao
     private lateinit var botaoTexto: Visual.Botao
+    private lateinit var botaoBarra: View
+    private lateinit var raiz: View
+
+    /** Modo gamer: o controle na tela (null = desligado), a camada dele e o aviso do PC. */
+    private var manete: Manete? = null
+    private lateinit var camadaGamer: FrameLayout
+    private lateinit var avisoGamer: TextView
+    private var gamerDesde = 0L
+    private var controleVisto = -1
+    private var avisoAte = 0L
     private var toca: TocaSom? = null
     private var somVisto = ""
     private var textoVisto = ""
@@ -121,6 +132,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             Nativo.textoRecebido(sessao)?.let { recebeCopia(it) }
             // O teclado do celular pode ter sido fechado pelo próprio Android (ex.: Voltar).
             if (painel.visibility == View.VISIBLE) abc.marcado = tecladoAberto()
+            manete?.let { acompanhaGamer(e, it) }
             relogio.postDelayed(this, 250)
         }
     }
@@ -310,6 +322,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             }
             mostrar.setPadding(0, 0, 0, 0)
             mostrar.contentDescription = "Mostrar ou esconder a barra"
+            botaoBarra = mostrar
             val m = Visual.dp(context, 8)
             val lado = Visual.dp(context, Visual.ALTURA)
             addView(
@@ -317,6 +330,23 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 FrameLayout.LayoutParams(lado, lado, Gravity.TOP or Gravity.END)
                     .apply { setMargins(m, m, m, m) },
             )
+            avisoGamer = Visual.rotulo(context, "").apply {
+                background = Visual.faixa(context)
+                gravity = Gravity.CENTER
+                val p = Visual.dp(context, 12)
+                setPadding(2 * p, p, 2 * p, p)
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                visibility = View.GONE
+            }
+            camadaGamer = FrameLayout(context).apply {
+                visibility = View.GONE
+                addView(
+                    avisoGamer,
+                    FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                        .apply { setMargins(4 * m, 10 * m, 4 * m, 0) },
+                )
+            }
+            addView(camadaGamer, MATCH_PARENT, MATCH_PARENT)
         }
 
         botaoMonitor = botao("Monitor 1") { escolheMonitor(it) }.apply { seta = true }
@@ -342,6 +372,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         }
         acoes = linha(
             botao("Teclado") { abreTeclas() },
+            botao("Modo gamer") { entraGamer() },
             botao("Botão direito") { tela.cliqueDireito() },
             botaoModo,
             botaoSom,
@@ -384,8 +415,109 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             addView(barra, MATCH_PARENT, WRAP_CONTENT)
         }
         Visual.respeitaBarras(raiz)
+        this.raiz = raiz
         setContentView(raiz)
         tela.requestFocus()
+    }
+
+    // ------------------------------------------------------------------ modo gamer
+
+    /** O celular vira um controle de Xbox: deitado, tela cheia, controle por cima da imagem. */
+    private fun entraGamer() {
+        if (manete != null) return
+        if (painel.visibility == View.VISIBLE) fechaTeclas()
+        tela.soltaTudo()
+        val m = Manete(
+            this,
+            { b, g, e -> Nativo.manete(sessao, b, g, e[0], e[1], e[2], e[3]) },
+            ::saiGamer,
+        )
+        manete = m
+        camadaGamer.addView(m, 0, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        camadaGamer.visibility = View.VISIBLE
+        barra.visibility = View.GONE
+        botaoBarra.visibility = View.GONE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // O recorte da câmera (fora da tela, no fundo da janela) fica preto como a imagem.
+        raiz.setBackgroundColor(Color.BLACK)
+        window.decorView.setBackgroundColor(Color.BLACK)
+        telaCheia(true)
+        gamerDesde = SystemClock.elapsedRealtime()
+        controleVisto = -1
+        Nativo.controle(sessao, true)
+        avisaGamer("Ligando o controle no PC…", 0)
+    }
+
+    private fun saiGamer() {
+        val m = manete ?: return
+        m.soltaTudo() // o PC recebe o controle solto antes de tirá-lo
+        Nativo.controle(sessao, false)
+        camadaGamer.removeView(m)
+        manete = null
+        camadaGamer.visibility = View.GONE
+        avisoGamer.visibility = View.GONE
+        barra.visibility = View.VISIBLE
+        botaoBarra.visibility = View.VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        raiz.setBackgroundColor(Visual.CREME)
+        window.decorView.setBackgroundColor(Visual.CREME)
+        telaCheia(false)
+    }
+
+    private fun avisaGamer(texto: String, ms: Long) {
+        avisoGamer.text = texto
+        avisoGamer.visibility = View.VISIBLE
+        avisoAte = if (ms > 0) SystemClock.elapsedRealtime() + ms else 0L
+    }
+
+    /** A cada 250 ms: resposta do PC e o estado repetido (parado, o PC solta tudo em 1 s). */
+    private fun acompanhaGamer(e: Nativo.Estado, m: Manete) {
+        val agora = SystemClock.elapsedRealtime()
+        if (e.controle != controleVisto) {
+            controleVisto = e.controle
+            when (e.controle) {
+                Nativo.CONTROLE_PRONTO -> avisaGamer("Controle de Xbox ligado no PC", 2500)
+                Nativo.CONTROLE_SEM_DRIVER -> avisaGamer(
+                    "Falta o driver do controle no PC. Instale o silli de novo nele " +
+                        "(Build 25 ou mais novo): o instalador põe o driver.",
+                    0,
+                )
+                Nativo.CONTROLE_ERRO ->
+                    avisaGamer("O PC não conseguiu ligar o controle (${e.controleErro}).", 0)
+            }
+        }
+        if (e.controle == Nativo.CONTROLE_ESPERANDO && agora - gamerDesde > 4000) {
+            avisaGamer("Para o modo gamer, atualize o PC para o Build 25 ou mais novo.", 0)
+        }
+        if (e.controle == Nativo.CONTROLE_PRONTO) {
+            val u = m.ultimo()
+            Nativo.manete(sessao, u[0], u[1], u[2], u[3], u[4], u[5])
+        }
+        if (avisoAte in 1..agora) {
+            avisoAte = 0L
+            avisoGamer.visibility = View.GONE
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun telaCheia(sim: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController ?: return
+            if (sim) {
+                c.systemBarsBehavior =
+                    android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(WindowInsets.Type.systemBars())
+            } else {
+                c.show(WindowInsets.Type.systemBars())
+            }
+        } else {
+            window.decorView.systemUiVisibility = if (sim) {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            } else {
+                0
+            }
+        }
     }
 
     // ------------------------------------------------------------------ painel de teclas
@@ -700,7 +832,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             "Teclado: abre o teclado do celular e as teclas do PC (setas, F1 a F12 e " +
             "atalhos). \"abc\" mostra ou esconde o teclado do celular.\n" +
             "Segurar uma seta ou ⌫ repete.\n" +
-            "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.",
+            "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.\n\n" +
+            "Modo gamer: o celular vira um controle de Xbox no PC (o PC precisa do " +
+            "Build 25 ou mais novo). Sair ou Voltar desliga.",
         "Entendi",
         null,
     ) {}
@@ -715,7 +849,11 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
     @Deprecated("O gesto novo de voltar está desligado no manifesto")
     override fun onBackPressed() {
-        if (painel.visibility == View.VISIBLE) fechaTeclas() else sai()
+        when {
+            manete != null -> saiGamer()
+            painel.visibility == View.VISIBLE -> fechaTeclas()
+            else -> sai()
+        }
     }
 
     override fun surfaceCreated(h: SurfaceHolder) {
@@ -772,6 +910,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     override fun onPause() {
         super.onPause()
         tela.soltaTudo()
+        manete?.soltaTudo()
     }
 
     override fun onStop() {

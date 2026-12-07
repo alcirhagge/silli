@@ -357,6 +357,16 @@ fn atende(
                         prox_som = Instant::now();
                     }
                     Ev::Controle {
+                        cmd: crate::entrada::CMD_CONTROLE,
+                        arg,
+                    } if !op.pc_antigo => {
+                        use crate::controle::{mensagem, Situacao};
+                        let s = if arg != 0 { Situacao::Pronto } else { Situacao::Desligado };
+                        let mut msg = vec![b'S', b'I', 1, 13];
+                        msg.extend_from_slice(mensagem(&s).as_bytes());
+                        em.envia_cru(&msg);
+                    }
+                    Ev::Controle {
                         cmd: CMD_DESCONECTAR,
                         ..
                     } => return Ok(()),

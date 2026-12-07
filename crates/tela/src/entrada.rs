@@ -30,6 +30,13 @@ pub enum Ev {
     Texto { utf16: u16, desce: bool },
     /// Comando pro PC acessado (ver `CMD_*`).
     Controle { cmd: u8, arg: u16 },
+    /// Estado inteiro do controle de Xbox do modo gamer (ver `controle.rs`): botões do XInput,
+    /// gatilhos em 0–15 (esquerdo no nibble baixo) e eixos em ±127 (y para cima positivo).
+    Manete {
+        botoes: u16,
+        gatilhos: u8,
+        eixos: [i8; 4],
+    },
 }
 
 /// Trocar o monitor capturado (arg = índice).
@@ -44,6 +51,12 @@ pub const CMD_CTRL_ALT_DEL: u8 = 4;
 pub const CMD_DIAGNOSTICO_ENTRADA: u8 = 5;
 /// Qualidade da imagem (arg = posição em `qualidade::NIVEIS`). O PC confirma por mensagem.
 pub const CMD_QUALIDADE: u8 = 6;
+/// Modo gamer: arg 1 pluga um controle de Xbox no PC, 0 tira. O PC responde com `controle.rs`.
+pub const CMD_CONTROLE: u8 = 7;
+
+/// Lugar de um evento que esta versão não conhece: é ignorado, mas mantém a numeração (sem ele,
+/// o evento seguinte do pacote seria aplicado com o número errado).
+const IGNORADO: Ev = Ev::Controle { cmd: 0, arg: 0 };
 
 const LIMITE_PENDENTES: usize = 4096;
 const RESERVA_CONTROLES: usize = 128;
@@ -93,6 +106,18 @@ impl Ev {
                 b[1] = desce as u8;
                 b[2..4].copy_from_slice(&utf16.to_le_bytes());
             }
+            Ev::Manete {
+                botoes,
+                gatilhos,
+                eixos,
+            } => {
+                b[0] = 8;
+                b[1..3].copy_from_slice(&botoes.to_le_bytes());
+                for (i, e) in eixos.iter().enumerate() {
+                    b[3 + i] = *e as u8;
+                }
+                b[7] = gatilhos;
+            }
         }
         b
     }
@@ -126,6 +151,11 @@ impl Ev {
                 utf16: u(2),
                 desce: b[1] & 1 != 0,
             },
+            8 => Ev::Manete {
+                botoes: u(1),
+                gatilhos: b[7],
+                eixos: [b[3] as i8, b[4] as i8, b[5] as i8, b[6] as i8],
+            },
             _ => return None,
         })
     }
@@ -155,7 +185,7 @@ pub fn le_entrada(b: &[u8]) -> Option<(u32, Vec<Ev>)> {
         return None;
     }
     let evs = (0..n)
-        .filter_map(|i| Ev::de(&b[9 + i * 8..9 + i * 8 + 8]))
+        .map(|i| Ev::de(&b[9 + i * 8..9 + i * 8 + 8]).unwrap_or(IGNORADO))
         .collect();
     Some((seq, evs))
 }
@@ -194,7 +224,8 @@ impl Default for CanalEnvio {
 
 impl CanalEnvio {
     pub fn empurra(&mut self, ev: Ev) {
-        let movimento = matches!(ev, Ev::Move { .. } | Ev::MoveRel { .. });
+        // O controle também: o celular repete o estado a cada 250 ms.
+        let movimento = matches!(ev, Ev::Move { .. } | Ev::MoveRel { .. } | Ev::Manete { .. });
         if movimento && self.pendentes.len() >= LIMITE_PENDENTES - RESERVA_CONTROLES {
             return;
         }
@@ -303,8 +334,43 @@ mod testes {
     }
 
     #[test]
+    fn evento_desconhecido_guarda_o_lugar() {
+        // Um PC desta versão recebendo um tipo de evento do futuro (99) no meio do pacote.
+        let mut p = pacote_entrada(
+            10,
+            &[
+                Ev::Tecla {
+                    scan: 0x1E,
+                    estendida: false,
+                    desce: true,
+                },
+                Ev::Roda { dy: 0, dx: 0 },
+                Ev::Tecla {
+                    scan: 0x1E,
+                    estendida: false,
+                    desce: false,
+                },
+            ],
+        );
+        p[9 + 8] = 99;
+        let (seq, evs) = le_entrada(&p).unwrap();
+        assert_eq!(evs.len(), 3);
+        let mut rx = CanalRecebe::default();
+        let (novos, ack) = rx.recebe(seq, &evs);
+        assert_eq!(ack, 12, "a tecla solta é o 12º, não o 11º");
+        assert_eq!(novos[1], IGNORADO);
+        // Repetido (sem confirmação a tempo): nada é aplicado duas vezes.
+        assert!(rx.recebe(seq, &evs).0.is_empty());
+    }
+
+    #[test]
     fn eventos_ida_e_volta() {
         let evs = vec![
+            Ev::Manete {
+                botoes: 0xF3FF,
+                gatilhos: 0xF0,
+                eixos: [127, -127, 0, -1],
+            },
             Ev::Move { x: 1919, y: 1079 },
             Ev::Botao {
                 botao: 1,

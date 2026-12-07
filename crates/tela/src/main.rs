@@ -24,6 +24,9 @@ mod clipboard;
 mod codec;
 mod conexoes;
 mod config;
+// Compartilhado com o celular (crates/movel): aqui só se usa a metade do PC.
+#[allow(dead_code)]
+mod controle;
 mod dialog;
 mod entrada;
 mod firewall;
@@ -31,6 +34,7 @@ mod instalar;
 mod lan;
 mod latencia;
 mod libav;
+mod manete;
 mod nv12_gl;
 mod papel;
 mod quadro;
@@ -72,8 +76,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 24";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}24";
+const TITULO_APP: &str = "silli 0.1.0 - Build 25";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}25";
 
 fn main() -> ExitCode {
     timer_fino();
