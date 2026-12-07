@@ -88,6 +88,7 @@ pub fn config_emissor(mbps: f64) -> ConfigEmissor {
         max_bps: mbps * 2.5e6,
         ritmo: 3.0,
         perda_sim: 0.0,
+        perda_rajada: 1,
         pular_acima_ms: None,
     }
 }
@@ -980,6 +981,65 @@ mod testes_conexao {
             assert!(*quadros > 15 && *pausa < Duration::from_millis(1500));
         }
         assert!(papel::abre(&jpeg.expect("prévia não chegou")).is_some());
+    }
+
+    /// Sessão real (captura, codificador e cifra) com perda em rajada simulada no anfitrião: sem
+    /// pedir reenvio, quadros se perdem; pedindo, o NACK vai selado e o anfitrião reenvia.
+    /// cargo test --release -p silli reenvio_ao_vivo -- --ignored --nocapture
+    #[test]
+    #[ignore = "captura a tela deste PC (só na memória) por uns 20 s"]
+    fn reenvio_ao_vivo() {
+        use silli_transporte::cifra::Cifra;
+        fn rodada(pede_reenvio: bool) -> (u32, u32, u64, u64) {
+            let socket =
+                crate::util::abre("127.0.0.1:0".parse().unwrap(), 8 << 20, 1 << 20).unwrap();
+            let local = socket.local_addr().unwrap();
+            let mut rx = Receptor::new(socket);
+            rx.pede_reenvio = pede_reenvio;
+            let host = std::thread::spawn(move || {
+                let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+                let cfg = CfgCaptura::default();
+                let mut c = config_emissor(cfg.mbps);
+                c.perda_sim = 0.01;
+                c.perda_rajada = 6;
+                let mut em = Emissor::conecta(socket, local, c).unwrap();
+                em.ativa_cifra(Cifra::nova([3; 32], [4; 32]));
+                sessao(em, cfg, 0, 8.0, &AtomicBool::new(false), None).unwrap();
+            });
+            let (mut quadros, mut perdidos) = (0u32, 0u32);
+            let inicio = Instant::now();
+            let mut fim = None;
+            while inicio.elapsed() < Duration::from_secs(12) && fim.is_none() {
+                for ev in rx.passo(Duration::from_millis(1)).unwrap() {
+                    match ev {
+                        EventoRx::NovaSessao(..) => rx.prepara_cifra(Cifra::nova([4; 32], [3; 32])),
+                        EventoRx::Quadro(_) => quadros += 1,
+                        EventoRx::Perdidos(n) => perdidos += n,
+                        EventoRx::FimSessao(s) => {
+                            fim = Some((s.mont.salvos_por_reenvio, s.nacks_enviados))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            host.join().unwrap();
+            let s = rx.encerra();
+            let (salvos, nacks) = fim
+                .or(s.map(|s| (s.mont.salvos_por_reenvio, s.nacks_enviados)))
+                .unwrap();
+            eprintln!(
+                "{}: {quadros} quadros · {perdidos} perdidos · {salvos} salvos por reenvio · {nacks} NACKs",
+                if pede_reenvio { "com NACK" } else { "sem NACK" }
+            );
+            (quadros, perdidos, salvos, nacks)
+        }
+        let sem = rodada(false);
+        let com = rodada(true);
+        assert!(sem.0 > 50 && com.0 > 50, "a imagem tem de chegar nas duas");
+        assert_eq!((sem.2, sem.3), (0, 0));
+        assert!(sem.1 > 0, "a rajada precisa derrubar quadros sem NACK");
+        assert_eq!(com.1, 0, "com NACK nenhum quadro se perde");
+        assert!(com.2 > 0 && com.3 > 0);
     }
 
     #[test]

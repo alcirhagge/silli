@@ -1260,8 +1260,8 @@ fn thread_rede(
                     c.transferencias.lock().unwrap().reset();
                     c.clipboard_packets.lock().unwrap().clear();
                     println!(
-                        "\n[{}] desconectou · {} quadros · {} salvos pelo FEC · {} perdidos",
-                        s.par, s.ok, s.recuperados, s.perdidos
+                        "\n[{}] desconectou · {} quadros · {} salvos pelo FEC · {} salvos por reenvio · {} perdidos",
+                        s.par, s.ok, s.recuperados, s.mont.salvos_por_reenvio, s.perdidos
                     );
                     let _ = tx_dec.send(ParaDecodificar::Reinicia);
                     prox_print = u64::MAX;
@@ -1376,7 +1376,7 @@ fn thread_rede(
                     1000.0 / m.quadros as f64
                 };
                 c.painel.lock().unwrap().status = format!(
-                    "{} · {} qps (~{ms_por_quadro:.1} ms/quadro) · {:.1} Mbps · rede {}/{} ms p50/p95 · montagem {}/{} ms p50/p95 · fila {}/{} ms p50/p95 · perdidos {}",
+                    "{} · {} qps (~{ms_por_quadro:.1} ms/quadro) · {:.1} Mbps · rede {}/{} ms p50/p95 · montagem {}/{} ms p50/p95 · fila {}/{} ms p50/p95 · perdidos {} · salvos por reenvio {}",
                     if m.decoder_d3d11 { "D3D11VA" } else { "CPU" },
                     m.quadros,
                     s.bytes_janela as f64 * 8.0 / 1e6,
@@ -1386,7 +1386,8 @@ fn thread_rede(
                     ms(percentil(&m.decodificar, 0.95)),
                     ms(percentil(&m.fila, 0.5)),
                     ms(percentil(&m.fila, 0.95)),
-                    perdidos
+                    perdidos,
+                    s.mont.salvos_por_reenvio
                 );
                 m.decodificar.clear();
                 m.fila.clear();

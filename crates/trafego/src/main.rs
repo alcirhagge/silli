@@ -1,11 +1,13 @@
 //! silli-trafego — simula um fluxo de vídeo sobre o transporte do Silli e mede de verdade.
 //!
-//!   silli-trafego recebe [--porta 47800]                 (no PC alcançável — o escritório)
+//!   silli-trafego recebe [--porta 47800] [--sem-reenvio]  (no PC alcançável — o escritório)
 //!   silli-trafego envia <ip> [--max 100] [--inicial 10] [--fps 60] [--segundos 20] [--perda 0]
-//!                            [--ritmo 3] [--chave cheia]
+//!                            [--rajada 1] [--ritmo 3] [--chave cheia]
 //!
 //! Quem envia é quem "seria o PC acessado" (a casa, atrás do CGNAT): ele liga e manda os quadros.
-//! `--perda N` descarta N% dos pacotes de propósito no emissor, pra ver o FEC trabalhando.
+//! `--perda N` descarta N% dos pacotes de propósito no emissor, pra ver o FEC trabalhando;
+//! `--rajada R` faz cada descarte levar R pacotes seguidos (perda em rajada, que o FEC não cobre).
+//! `--sem-reenvio` no receptor desliga o pedido de reenvio (NACK), pra comparar.
 
 use silli_transporte::emissor::{ConfigEmissor, Emissor};
 use silli_transporte::receptor::{EventoRx, Receptor, SessaoRx};
@@ -27,8 +29,8 @@ fn main() -> ExitCode {
         _ => {
             eprintln!(
                 "silli-trafego — fluxo de vídeo simulado sobre o transporte do Silli\n\n  \
-                 silli-trafego recebe [--porta 47800]\n  \
-                 silli-trafego envia <ip> [--max 100] [--inicial 10] [--fps 60] [--segundos 20] [--perda 0] [--ritmo 3] [--chave cheia]"
+                 silli-trafego recebe [--porta 47800] [--sem-reenvio]\n  \
+                 silli-trafego envia <ip> [--max 100] [--inicial 10] [--fps 60] [--segundos 20] [--perda 0] [--rajada 1] [--ritmo 3] [--chave cheia]"
             );
             return ExitCode::from(2);
         }
@@ -92,6 +94,7 @@ fn envia(args: &[String]) -> io::Result<()> {
     let fps: f64 = num::<f64>(args, "--fps", 60.0)?.clamp(1.0, 240.0);
     let segundos: f64 = num(args, "--segundos", 20.0)?;
     let perda_sim: f64 = num::<f64>(args, "--perda", 0.0)? / 100.0;
+    let perda_rajada: u32 = num::<u32>(args, "--rajada", 1)?.max(1);
     let ritmo: f64 = num::<f64>(args, "--ritmo", 3.0)?.clamp(1.0, 10.0);
     let chave_cheia = opcao(args, "--chave") == Some("cheia");
 
@@ -102,6 +105,7 @@ fn envia(args: &[String]) -> io::Result<()> {
         max_bps: max * 1e6,
         ritmo,
         perda_sim,
+        perda_rajada,
         pular_acima_ms: Some(50.0),
     };
     let mut em = Emissor::conecta(sock, alvo, cfg)
@@ -118,7 +122,7 @@ fn envia(args: &[String]) -> io::Result<()> {
     );
     if perda_sim > 0.0 {
         println!(
-            "  (descartando {:.1}% dos pacotes de propósito)",
+            "  (descartando de propósito: {:.1}% de chance por pacote, {perda_rajada} pacote(s) por vez)",
             perda_sim * 100.0
         );
     }
@@ -209,6 +213,10 @@ fn envia(args: &[String]) -> io::Result<()> {
         em.quadros_enviados, em.quadros_pulados
     );
     println!(
+        "  pedidos de reenvio recebidos {} · pedaços reenviados {} · pedidos de quadro já esquecido {}",
+        em.nacks_recebidos, em.pedacos_reenviados, em.pedidos_vencidos
+    );
+    println!(
         "  RTT mediana {} ms · p95 {} ms",
         ms(percentil(&rtts_todos, 0.5)),
         ms(percentil(&rtts_todos, 0.95))
@@ -241,6 +249,18 @@ fn resumo(s: &mut SessaoRx, atrasos: &mut [u64]) {
         s.mont.sobras
     );
     println!(
+        "  reenvio: {} quadros salvos · {} pedaços pedidos · {} chegaram · ida e volta {} ms{}",
+        s.mont.salvos_por_reenvio,
+        s.mont.pedacos_pedidos,
+        s.mont.reenvios_recebidos,
+        ms(s.mont.rtt_us),
+        if s.mont.pede_reenvio {
+            ""
+        } else {
+            " (desligado)"
+        }
+    );
+    println!(
         "  atraso do quadro além do mínimo: p50 {} · p95 {} · p99 {} · máx {} ms",
         ms(percentil(atrasos, 0.5)),
         ms(percentil(atrasos, 0.95)),
@@ -254,7 +274,17 @@ fn recebe(args: &[String]) -> io::Result<()> {
     let porta: u16 = num(args, "--porta", PORTA)?;
     let sock = abre(SocketAddr::from(([0, 0, 0, 0], porta)), 8 << 20, 1 << 20)?;
     let mut rx = Receptor::new(sock);
-    println!("silli-trafego recebendo em UDP {porta} (Ctrl+C pra sair)");
+    // Ferramenta de medida, sem aperto de mão: o vídeo de teste vem aberto.
+    rx.permite_video_sem_cifra(true);
+    rx.pede_reenvio = !args.iter().any(|a| a == "--sem-reenvio");
+    println!(
+        "silli-trafego recebendo em UDP {porta} (Ctrl+C pra sair){}",
+        if rx.pede_reenvio {
+            ""
+        } else {
+            " · sem pedir reenvio"
+        }
+    );
     let mut prox_print = u64::MAX;
     let (mut seg_ok, mut seg_rec_antes, mut seg_perd) = (0u32, 0u32, 0u32);
     let mut atrasos_sessao: Vec<u64> = Vec::new();

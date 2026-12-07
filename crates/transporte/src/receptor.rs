@@ -50,6 +50,8 @@ pub struct SessaoRx {
     /// Chaves já combinadas, esperando o outro lado confirmar: o primeiro pacote cifrado que abrir
     /// com elas liga a cifra (não depende do "aceito" chegar).
     cifra_preparada: Option<Cifra>,
+    /// Pacotes de pedido de reenvio (NACK) mandados nesta sessão.
+    pub nacks_enviados: u64,
 }
 
 impl SessaoRx {
@@ -80,6 +82,7 @@ impl SessaoRx {
             bytes_janela: 0,
             cifra: None,
             cifra_preparada: None,
+            nacks_enviados: 0,
         }
     }
 
@@ -98,6 +101,8 @@ pub struct Receptor {
     pub silencio_us: u64,
     /// Só habilitado explicitamente nos modos locais de teste sem autenticação.
     permite_video_sem_cifra: bool,
+    /// Pede reenvio (NACK) do que o FEC não cobre. Vale para as sessões novas.
+    pub pede_reenvio: bool,
 }
 
 #[cfg(test)]
@@ -161,6 +166,7 @@ impl Receptor {
             prazo_us: 60_000,
             silencio_us: 2_000_000,
             permite_video_sem_cifra: false,
+            pede_reenvio: true,
         }
     }
 
@@ -299,7 +305,9 @@ impl Receptor {
                             if let Some(velha) = self.sessao.take() {
                                 ev.push(EventoRx::FimSessao(Box::new(velha)));
                             }
-                            self.sessao = Some(SessaoRx::new(de, id, chegada, self.prazo_us));
+                            let mut nova = SessaoRx::new(de, id, chegada, self.prazo_us);
+                            nova.mont.pede_reenvio = self.pede_reenvio;
+                            self.sessao = Some(nova);
                             ev.push(EventoRx::NovaSessao(de, id));
                             let _ = self.sock.send_to(&ola(OLA_RESP, id), de);
                         } else if !nova {
@@ -378,6 +386,17 @@ impl Receptor {
                     s.perdidos += n;
                     ev.push(EventoRx::Perdidos(n));
                 }
+            }
+        }
+
+        if s.cifra.is_some() || self.permite_video_sem_cifra {
+            let pedidos = s.mont.pedidos(agora);
+            for b in nacks(&pedidos) {
+                s.nacks_enviados += 1;
+                let _ = match s.cifra.as_mut() {
+                    Some(c) => self.sock.send_to(&c.sela(&b), s.par),
+                    None => self.sock.send_to(&b, s.par),
+                };
             }
         }
 

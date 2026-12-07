@@ -5,7 +5,7 @@ use crate::controle::Controle;
 use crate::fec;
 use crate::pacote::*;
 use crate::relogio::agora_us;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Duration;
@@ -19,6 +19,8 @@ pub struct ConfigEmissor {
     pub ritmo: f64,
     /// Fração de pacotes descartados de propósito (teste de FEC). 0 = nenhum.
     pub perda_sim: f64,
+    /// Cada descarte simulado leva junto os N−1 pacotes seguintes (perda em rajada). 0 ou 1 = avulsa.
+    pub perda_rajada: u32,
     /// Pula o quadro novo se já houver mais que isso (ms) parado na fila local. None = nunca pula
     /// (vídeo de verdade não pode pular: os quadros seguintes dependem dele).
     pub pular_acima_ms: Option<f64>,
@@ -32,6 +34,7 @@ impl Default for ConfigEmissor {
             max_bps: 100e6,
             ritmo: 3.0,
             perda_sim: 0.0,
+            perda_rajada: 1,
             pular_acima_ms: Some(50.0),
         }
     }
@@ -64,6 +67,29 @@ pub struct Emissor {
     pub ultimo_contato_us: u64,
     /// Depois do aperto de mão, tudo que sai é selado e tudo que entra precisa abrir.
     cifra: Option<Cifra>,
+    /// Reenvios pedidos pelo outro lado: saem antes da fila normal.
+    prioridade: VecDeque<Vec<u8>>,
+    na_prioridade: HashSet<(u32, u16)>,
+    historico: VecDeque<Guardado>,
+    bytes_historico: usize,
+    rajada_restante: u32,
+    /// Pedidos de reenvio (NACK) recebidos, pedaços reenviados e pedidos de quadro já esquecido.
+    pub nacks_recebidos: u64,
+    pub pedacos_reenviados: u64,
+    pub pedidos_vencidos: u64,
+}
+
+/// Quadros guardados pra reenvio: por quanto tempo e até quanto de memória.
+const HIST_US: u64 = 1_000_000;
+const HIST_MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_REENVIOS_POR_PEDACO: u8 = 4;
+
+struct Guardado {
+    quadro: u32,
+    quando: u64,
+    k: usize,
+    pacotes: Vec<Vec<u8>>,
+    vezes: Vec<u8>,
 }
 
 /// Sem nada pra mandar por esse tempo, manda um OLA: mantém o buraco do NAT aberto
@@ -140,6 +166,14 @@ impl Emissor {
             outros: VecDeque::new(),
             ultimo_contato_us: agora,
             cifra: None,
+            prioridade: VecDeque::new(),
+            na_prioridade: HashSet::new(),
+            historico: VecDeque::new(),
+            bytes_historico: 0,
+            rajada_restante: 0,
+            nacks_recebidos: 0,
+            pedacos_reenviados: 0,
+            pedidos_vencidos: 0,
         })
     }
 
@@ -166,6 +200,7 @@ impl Emissor {
         }
         let (orig, rep) = fec::fatia(dados, self.ctl.fec);
         let (k, m) = (orig.len() as u16, rep.len() as u16);
+        let mut guardados = Vec::with_capacity(orig.len() + rep.len());
         for (i, p) in orig.iter().chain(rep.iter()).enumerate() {
             let mut b = vec![0u8; CAB_DADO + PEDACO];
             CabDado {
@@ -173,6 +208,7 @@ impl Emissor {
                 indice: i as u16,
                 k,
                 m,
+                reenvio: 0,
                 tam_quadro: dados.len() as u32,
                 seq: 0,
                 ts_quadro,
@@ -181,11 +217,71 @@ impl Emissor {
             .escreve(&mut b);
             b[CAB_DADO..].copy_from_slice(p);
             self.bytes_fila += b.len();
+            guardados.push(b.clone());
             self.fila.push_back(b);
         }
+        self.guarda(self.numero, k as usize, guardados, agora_us());
         self.numero = self.numero.wrapping_add(1);
         self.quadros_enviados += 1;
         true
+    }
+
+    fn guarda(&mut self, quadro: u32, k: usize, pacotes: Vec<Vec<u8>>, agora: u64) {
+        let tam: usize = pacotes.iter().map(Vec::len).sum();
+        self.bytes_historico += tam;
+        let n = pacotes.len();
+        self.historico.push_back(Guardado {
+            quadro,
+            quando: agora,
+            k,
+            pacotes,
+            vezes: vec![0; n],
+        });
+        while let Some(g) = self.historico.front() {
+            let velho = agora.saturating_sub(g.quando) > HIST_US;
+            if !(velho || self.bytes_historico > HIST_MAX_BYTES) || self.historico.len() == 1 {
+                break;
+            }
+            let g = self.historico.pop_front().unwrap();
+            self.bytes_historico -= g.pacotes.iter().map(Vec::len).sum::<usize>();
+        }
+    }
+
+    /// Põe na frente da fila os pedaços que o outro lado pediu (e que ainda estão guardados).
+    fn atende(&mut self, pedidos: &[Pedido]) {
+        self.nacks_recebidos += 1;
+        for p in pedidos {
+            let Some(g) = self
+                .historico
+                .iter_mut()
+                .rev()
+                .find(|g| g.quadro == p.quadro)
+            else {
+                self.pedidos_vencidos += 1;
+                continue;
+            };
+            let indices: Vec<usize> = if p.indices.is_empty() {
+                (0..g.k).collect()
+            } else {
+                p.indices.iter().map(|&i| i as usize).collect()
+            };
+            for i in indices {
+                if i >= g.pacotes.len()
+                    || g.vezes[i] >= MAX_REENVIOS_POR_PEDACO
+                    || !self.na_prioridade.insert((p.quadro, i as u16))
+                {
+                    continue;
+                }
+                g.vezes[i] += 1;
+                let mut b = g.pacotes[i].clone();
+                CabDado::marca_reenvio(&mut b, g.vezes[i] as u16);
+                self.prioridade.push_back(b);
+            }
+        }
+    }
+
+    fn proximo_pacote(&self) -> Option<&Vec<u8>> {
+        self.prioridade.front().or(self.fila.front())
     }
 
     fn taxa_bytes_por_us(&self) -> f64 {
@@ -200,12 +296,25 @@ impl Emissor {
         self.tokens = (self.tokens + t.saturating_sub(self.ultimo_token) as f64 * taxa).min(teto);
         self.ultimo_token = t;
 
-        while let Some(len) = self.fila.front().map(Vec::len) {
+        while let Some(len) = self.proximo_pacote().map(Vec::len) {
             if self.tokens < len as f64 {
                 break;
             }
-            let descarta = self.cfg.perda_sim > 0.0 && self.sorteia() < self.cfg.perda_sim;
-            let b = self.fila.front_mut().unwrap();
+            let descarta = if self.rajada_restante > 0 {
+                self.rajada_restante -= 1;
+                true
+            } else if self.cfg.perda_sim > 0.0 && self.sorteia() < self.cfg.perda_sim {
+                self.rajada_restante = self.cfg.perda_rajada.saturating_sub(1);
+                true
+            } else {
+                false
+            };
+            let reenvio = !self.prioridade.is_empty();
+            let b = if reenvio {
+                self.prioridade.front_mut().unwrap()
+            } else {
+                self.fila.front_mut().unwrap()
+            };
             CabDado::carimba(b, self.seq, agora_us());
             if !descarta {
                 let selado;
@@ -224,12 +333,23 @@ impl Emissor {
             }
             self.seq = self.seq.wrapping_add(1);
             self.tokens -= len as f64;
-            self.bytes_fila -= len;
             self.bytes_enviados += len as u64;
             self.ultimo_envio = t;
-            self.fila.pop_front();
+            if reenvio {
+                let b = self.prioridade.pop_front().unwrap();
+                if let Some(c) = CabDado::le(&b) {
+                    self.na_prioridade.remove(&(c.quadro, c.indice));
+                }
+                self.pedacos_reenviados += 1;
+            } else {
+                self.bytes_fila -= len;
+                self.fila.pop_front();
+            }
         }
-        if self.fila.is_empty() && t.saturating_sub(self.ultimo_envio) > VIVO_US {
+        if self.fila.is_empty()
+            && self.prioridade.is_empty()
+            && t.saturating_sub(self.ultimo_envio) > VIVO_US
+        {
             self.envia_cru(&ola(OLA, self.sessao));
             self.ultimo_envio = t;
         }
@@ -262,6 +382,8 @@ impl Emissor {
                             );
                         }
                         self.ultimo_retorno = Some(r);
+                    } else if let Some(pedidos) = le_nack(pkt) {
+                        self.atende(&pedidos);
                     } else if matches!(tipo(pkt), Some(t) if t != OLA_RESP)
                         && self.outros.len() < 1024
                     {
@@ -314,12 +436,145 @@ impl Emissor {
 
     /// Quantos µs até o próximo pacote poder sair (0 = já; u64::MAX = fila vazia).
     pub fn folga_us(&self) -> u64 {
-        match self.fila.front() {
+        match self.proximo_pacote() {
             None => u64::MAX,
             Some(b) => {
                 ((b.len() as f64 - self.tokens).max(0.0) / self.taxa_bytes_por_us().max(1e-9))
                     as u64
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Emissor ligado a um par de mentira que só responde o OLA.
+    fn emissor() -> (Emissor, UdpSocket) {
+        let par = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let alvo = par.local_addr().unwrap();
+        let resp = par.try_clone().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut b = [0u8; 64];
+            let (n, de) = resp.recv_from(&mut b).unwrap();
+            let (_, id) = le_ola(&b[..n]).unwrap();
+            resp.send_to(&ola(OLA_RESP, id), de).unwrap();
+        });
+        let em = Emissor::conecta(
+            UdpSocket::bind("127.0.0.1:0").unwrap(),
+            alvo,
+            Default::default(),
+        )
+        .unwrap();
+        t.join().unwrap();
+        (em, par)
+    }
+
+    fn cab(b: &[u8]) -> CabDado {
+        CabDado::le(b).unwrap()
+    }
+
+    #[test]
+    fn reenvia_so_o_pedido_na_frente_da_fila_sem_duplicar() {
+        let (mut em, _par) = emissor();
+        for n in 0..3u32 {
+            em.envia_quadro(&vec![n as u8; 5000], 0); // 5 originais + 1 de reparo
+        }
+        let pedido = [Pedido {
+            quadro: 1,
+            indices: vec![0, 3],
+        }];
+        em.atende(&pedido);
+        em.atende(&pedido); // repetido antes de sair: não entra de novo
+        assert_eq!(em.prioridade.len(), 2);
+        let c = cab(em.proximo_pacote().unwrap());
+        assert_eq!((c.quadro, c.indice, c.reenvio), (1, 0, 1));
+        assert_eq!(cab(&em.prioridade[1]).indice, 3);
+        assert_eq!(&em.prioridade[0][CAB_DADO..CAB_DADO + 4], &[1, 1, 1, 1]);
+
+        // Quadro inteiro: só os originais.
+        em.atende(&[Pedido {
+            quadro: 2,
+            indices: vec![],
+        }]);
+        let indices: Vec<u16> = em
+            .prioridade
+            .iter()
+            .skip(2)
+            .map(|b| cab(b).indice)
+            .collect();
+        assert_eq!(indices, vec![0, 1, 2, 3, 4]);
+
+        // Fora do histórico ou índice inexistente: ignora, conta o vencido.
+        em.atende(&[
+            Pedido {
+                quadro: 99,
+                indices: vec![0],
+            },
+            Pedido {
+                quadro: 0,
+                indices: vec![500],
+            },
+        ]);
+        assert_eq!(em.prioridade.len(), 7);
+        assert_eq!((em.pedidos_vencidos, em.nacks_recebidos), (1, 4));
+    }
+
+    #[test]
+    fn reenvio_sai_antes_da_fila_e_tem_limite_por_pedaco() {
+        let (mut em, par) = emissor();
+        em.envia_quadro(&vec![7u8; 5000], 0);
+        let fila_antes = em.fila.len();
+        let pedido = [Pedido {
+            quadro: 0,
+            indices: vec![2],
+        }];
+        let mut vezes = Vec::new();
+        for _ in 0..6 {
+            em.atende(&pedido);
+            if let Some(b) = em.prioridade.front() {
+                vezes.push(cab(b).reenvio);
+            }
+            // Solta tudo (o reenvio primeiro) e limpa o que chegou do outro lado.
+            em.tokens = 1e9;
+            em.bombeia().unwrap();
+        }
+        assert_eq!(
+            vezes,
+            vec![1, 2, 3, 4],
+            "no máximo 4 reenvios do mesmo pedaço"
+        );
+        assert_eq!(em.pedacos_reenviados, 4);
+        assert!(em.prioridade.is_empty() && em.na_prioridade.is_empty());
+        let mut b = [0u8; 2048];
+        par.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let (n, _) = par.recv_from(&mut b).unwrap();
+        let primeiro = cab(&b[..n]);
+        assert_eq!(
+            (primeiro.indice, primeiro.reenvio),
+            (2, 1),
+            "o reenvio passa na frente"
+        );
+        assert!(fila_antes > 0 && em.fila.is_empty());
+    }
+
+    #[test]
+    fn historico_esquece_o_que_passou_do_tempo() {
+        let (mut em, _par) = emissor();
+        let pacotes = || vec![vec![0u8; CAB_DADO + PEDACO]; 4];
+        em.guarda(0, 3, pacotes(), 10);
+        em.guarda(1, 3, pacotes(), 10 + HIST_US);
+        assert_eq!(em.historico.len(), 2, "no limite ainda guarda");
+        em.guarda(2, 3, pacotes(), 11 + HIST_US);
+        let guardados: Vec<u32> = em.historico.iter().map(|g| g.quadro).collect();
+        assert_eq!(guardados, vec![1, 2]);
+        em.atende(&[Pedido {
+            quadro: 0,
+            indices: vec![0],
+        }]);
+        assert_eq!(em.pedidos_vencidos, 1);
+        assert_eq!(em.bytes_historico, 2 * 4 * (CAB_DADO + PEDACO));
     }
 }

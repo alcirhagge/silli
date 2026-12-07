@@ -1,10 +1,29 @@
 //! Lado de quem recebe: junta os pedaços, usa o reparo quando falta algum e entrega os quadros EM ORDEM.
 //! Quadro que não fica pronto até o prazo é dado como perdido e o fluxo segue
 //! (em vídeo ao vivo, esperar um quadro velho é pior que pular).
+//!
+//! Reenvio (NACK): quando faltam mais pedaços do que o reparo cobre (perda em rajada), o montador
+//! pede ao emissor só o que falta — `pedidos()` diz o quê e quando. Ele pede quando:
+//!   - já chegou pedaço do quadro SEGUINTE (o emissor manda em ordem, então o anterior acabou), ou
+//!   - o quadro ficou parado sem pedaço novo por `CAUDA_US` (perdeu-se o fim e não veio outro quadro);
+//!   - um quadro inteiro sumiu (número pulado) → pede o quadro todo.
+//! Sem resposta, pede de novo depois de ~2 idas e voltas, até `MAX_PEDIDOS` vezes.
+//! A ida e volta é medida pelos próprios reenvios (pedaço marcado com `reenvio`); enquanto nenhum
+//! reenvio chegou (PC acessado antigo, que ignora o pedido), o prazo de desistir não muda.
 
 use crate::fec;
-use crate::pacote::{CabDado, PEDACO};
+use crate::pacote::{CabDado, Pedido, PEDACO};
 use std::collections::BTreeMap;
+
+/// Folga pra pedaço que só chegou trocado de ordem, antes de dar como perdido.
+const GRACA_US: u64 = 3_000;
+/// Quadro sem pedaço novo por esse tempo, e nenhum outro chegando: o fim dele se perdeu.
+const CAUDA_US: u64 = 25_000;
+const MAX_PEDIDOS: u8 = 4;
+/// Enquanto a ida e volta não foi medida, quanto esperar pra pedir de novo.
+const REESPERA_INICIAL_US: u64 = 40_000;
+/// Teto do prazo esticado pela ida e volta (segurar mais que isso trava a imagem).
+const PRAZO_MAX_US: u64 = 250_000;
 
 const MAX_QUADRO_BYTES: usize = 16 * 1024 * 1024;
 const MAX_QUADROS_PENDENTES: usize = 32;
@@ -38,6 +57,17 @@ struct Parcial {
     presentes: usize,
     pronto: Option<(bool, u64)>,
     memoria: usize,
+    primeiro_us: u64,
+    ultimo_us: u64,
+    pedidos: u8,
+    ultimo_pedido_us: u64,
+}
+
+/// Pedido de um quadro que não apareceu nem com um pedaço.
+#[derive(Clone, Copy)]
+struct Sumido {
+    pedidos: u8,
+    ultimo_pedido_us: u64,
 }
 
 pub struct Montador {
@@ -52,6 +82,15 @@ pub struct Montador {
     /// Pedaços de um quadro já entregue (reparo que não precisou ser usado). Normal.
     pub sobras: u64,
     memoria_pendente: usize,
+    /// Pede reenvio do que falta (padrão). Desligar só pra comparar.
+    pub pede_reenvio: bool,
+    sumidos: BTreeMap<u32, Sumido>,
+    /// Ida e volta medida pelos reenvios (µs, suavizada). 0 = ainda não chegou nenhum reenvio.
+    pub rtt_us: u64,
+    /// Pedaços pedidos de novo, pedaços reenviados que chegaram e quadros que só fecharam com eles.
+    pub pedacos_pedidos: u64,
+    pub reenvios_recebidos: u64,
+    pub salvos_por_reenvio: u64,
 }
 
 impl Montador {
@@ -67,7 +106,133 @@ impl Montador {
             tardios: 0,
             sobras: 0,
             memoria_pendente: 0,
+            pede_reenvio: true,
+            sumidos: BTreeMap::new(),
+            rtt_us: 0,
+            pedacos_pedidos: 0,
+            reenvios_recebidos: 0,
+            salvos_por_reenvio: 0,
         }
+    }
+
+    /// Prazo pra desistir de um quadro: o configurado, esticado pra caber um reenvio
+    /// quando já se sabe que o outro lado reenvia (rtt medido).
+    pub fn prazo_efetivo(&self) -> u64 {
+        if self.pede_reenvio && self.rtt_us > 0 {
+            self.prazo_us
+                .max((self.rtt_us * 2 + 20_000).min(PRAZO_MAX_US))
+        } else {
+            self.prazo_us
+        }
+    }
+
+    fn reespera(&self) -> u64 {
+        if self.rtt_us > 0 {
+            (self.rtt_us * 2).max(5_000)
+        } else {
+            REESPERA_INICIAL_US
+        }
+    }
+
+    fn amostra_rtt(&mut self, pedido_us: u64, agora: u64) {
+        if pedido_us == 0 {
+            return;
+        }
+        let a = agora.saturating_sub(pedido_us).max(1);
+        self.rtt_us = if self.rtt_us == 0 {
+            a
+        } else {
+            (self.rtt_us * 7 + a) / 8
+        };
+    }
+
+    /// O que pedir de novo agora. Chamar com frequência (o receptor chama a cada pacote).
+    pub fn pedidos(&mut self, agora: u64) -> Vec<Pedido> {
+        let mut saida = Vec::new();
+        if !self.pede_reenvio {
+            return saida;
+        }
+        let Some(prox) = self.proximo else {
+            return saida;
+        };
+        let reespera = self.reespera();
+        // Quadros que estão chegando, com a hora do primeiro pedaço de cada um.
+        let chegadas: Vec<(u32, u64)> =
+            self.pend.iter().map(|(n, p)| (*n, p.primeiro_us)).collect();
+        // Primeiro pedaço de algum quadro mais novo que `n` (o emissor já passou de `n`).
+        let seguinte = |n: u32| {
+            chegadas
+                .iter()
+                .filter(|(m, _)| *m > n)
+                .map(|(_, t)| *t)
+                .min()
+        };
+
+        // Quadros sumidos: números sem nenhum pedaço, entre o próximo e o mais novo que chegou.
+        self.sumidos.retain(|n, _| *n >= prox);
+        if let Some(&(mais_novo, _)) = chegadas.last() {
+            for n in prox..mais_novo {
+                if self.pend.contains_key(&n) {
+                    continue;
+                }
+                let depois = seguinte(n).unwrap_or(agora);
+                let s = self.sumidos.entry(n).or_insert(Sumido {
+                    pedidos: 0,
+                    ultimo_pedido_us: 0,
+                });
+                let hora = if s.pedidos == 0 {
+                    agora >= depois + GRACA_US
+                } else {
+                    s.pedidos < MAX_PEDIDOS && agora >= s.ultimo_pedido_us + reespera
+                };
+                if hora {
+                    s.pedidos += 1;
+                    s.ultimo_pedido_us = agora;
+                    saida.push(Pedido {
+                        quadro: n,
+                        indices: Vec::new(),
+                    });
+                }
+            }
+        }
+
+        for (&n, p) in self.pend.iter_mut() {
+            if p.pronto.is_some() || p.pedidos >= MAX_PEDIDOS {
+                continue;
+            }
+            let faltam = p.k.saturating_sub(p.presentes + p.reparo.len());
+            if faltam == 0 {
+                continue;
+            }
+            let hora = if p.pedidos == 0 {
+                let passou = seguinte(n).is_some_and(|t| agora >= t + GRACA_US);
+                passou || agora >= p.ultimo_us + CAUDA_US
+            } else {
+                agora >= p.ultimo_pedido_us + reespera
+            };
+            if !hora {
+                continue;
+            }
+            // Basta qualquer `faltam` pedaços: os originais que faltam poupam a decodificação do reparo.
+            let indices: Vec<u16> = p
+                .originais
+                .iter()
+                .enumerate()
+                .filter(|(_, o)| o.is_none())
+                .map(|(i, _)| i as u16)
+                .take(faltam)
+                .collect();
+            p.pedidos += 1;
+            p.ultimo_pedido_us = agora;
+            self.pedacos_pedidos += indices.len() as u64;
+            saida.push(Pedido { quadro: n, indices });
+        }
+        for p in &saida {
+            if p.indices.is_empty() {
+                self.pedacos_pedidos += 1;
+            }
+        }
+        saida
     }
 
     pub fn recebe(&mut self, c: &CabDado, pedaco: &[u8], agora: u64) {
@@ -99,6 +264,17 @@ impl Montador {
             return;
         }
         let nova = !self.pend.contains_key(&c.quadro);
+        if c.reenvio > 0 {
+            self.reenvios_recebidos += 1;
+            let pedido_us = if nova {
+                self.sumidos
+                    .get(&c.quadro)
+                    .map_or(0, |s| s.ultimo_pedido_us)
+            } else {
+                self.pend.get(&c.quadro).map_or(0, |p| p.ultimo_pedido_us)
+            };
+            self.amostra_rtt(pedido_us, agora);
+        }
         let base = k.saturating_mul(std::mem::size_of::<Option<Vec<u8>>>());
         if nova
             && (self.pend.len() >= MAX_QUADROS_PENDENTES
@@ -120,9 +296,21 @@ impl Montador {
             presentes: 0,
             pronto: None,
             memoria: base,
+            primeiro_us: agora,
+            ultimo_us: agora,
+            pedidos: 0,
+            ultimo_pedido_us: 0,
         });
         if e.pronto.is_some() || e.k != k || e.m != m {
             return;
+        }
+        e.ultimo_us = agora;
+        if nova {
+            // Era um quadro sumido que voltou pelo reenvio: segue a contagem de pedidos dele.
+            if let Some(s) = self.sumidos.remove(&c.quadro) {
+                e.pedidos = s.pedidos;
+                e.ultimo_pedido_us = s.ultimo_pedido_us;
+            }
         }
         let i = c.indice as usize;
         let mut adicionada = 0;
@@ -153,6 +341,9 @@ impl Montador {
             .saturating_add(adicionada)
             .saturating_add(if nova { base } else { 0 });
         if e.presentes == k {
+            if e.pedidos > 0 {
+                self.salvos_por_reenvio += 1;
+            }
             e.pronto = Some((false, agora));
             let reparo_memoria = e.reparo.len().saturating_mul(PEDACO);
             e.reparo.clear();
@@ -163,6 +354,9 @@ impl Montador {
             if self.memoria_pendente.saturating_add(faltam) <= MAX_MEMORIA_PENDENTE
                 && fec::recupera(&mut e.originais, m, &e.reparo)
             {
+                if e.pedidos > 0 {
+                    self.salvos_por_reenvio += 1;
+                }
                 e.presentes = k;
                 e.pronto = Some((true, agora));
                 let reparo_memoria = e.reparo.len().saturating_mul(PEDACO);
@@ -218,7 +412,7 @@ impl Montador {
                 break;
             };
             let desde = *self.esperando_desde.get_or_insert(agora);
-            if agora.saturating_sub(desde) < self.prazo_us {
+            if agora.saturating_sub(desde) < self.prazo_efetivo() {
                 break;
             }
             // Pula o prox e todos os que nem apareceram até o mais novo que existe.
@@ -249,7 +443,7 @@ impl Montador {
 mod testes {
     use super::*;
     use crate::fec::fatia;
-    use crate::pacote::CAB_DADO;
+    use crate::pacote::{Pedido, CAB_DADO};
 
     fn pacotes(numero: u32, tam: usize, fec: f64) -> Vec<(CabDado, Vec<u8>)> {
         let q: Vec<u8> = (0..tam).map(|i| (i as u32 ^ numero) as u8).collect();
@@ -386,5 +580,200 @@ mod testes {
         }
         assert!(mt.pend.is_empty());
         assert_eq!(mt.memoria_pendente, 0);
+    }
+
+    fn reenviado(mut c: CabDado) -> CabDado {
+        c.reenvio = 1;
+        c
+    }
+
+    #[test]
+    fn rajada_alem_do_fec_pede_so_o_que_falta_e_fecha_com_o_reenvio() {
+        let mut mt = Montador::new(60_000);
+        let q0 = pacotes(0, 30_000, 0.05); // 27 originais + 2 de reparo
+        let q1 = pacotes(1, 5000, 0.1);
+        let perdidos = [4, 5, 6, 7]; // rajada de 4: o reparo cobre 2
+        for (i, (c, p)) in q0.iter().enumerate() {
+            if !perdidos.contains(&i) {
+                mt.recebe(c, p, 100);
+            }
+        }
+        assert!(mt.pedidos(500).is_empty(), "ainda pode chegar trocado");
+        for (c, p) in &q1 {
+            mt.recebe(c, p, 1_000);
+        }
+        assert!(mt.pedidos(3_999).is_empty(), "dentro da folga de ordem");
+        let ped = mt.pedidos(4_000);
+        assert_eq!(
+            ped,
+            vec![Pedido {
+                quadro: 0,
+                indices: vec![4, 5]
+            }]
+        );
+        assert!(mt.pedidos(4_100).is_empty(), "não repete na hora");
+        for i in [4, 5] {
+            mt.recebe(&reenviado(q0[i].0), &q0[i].1, 6_000);
+        }
+        let ev = mt.colhe(6_000);
+        assert_eq!(entregues(&ev), vec![(0, true), (1, false)]);
+        assert_eq!(mt.rtt_us, 2_000);
+        assert_eq!(
+            (
+                mt.salvos_por_reenvio,
+                mt.reenvios_recebidos,
+                mt.pedacos_pedidos
+            ),
+            (1, 2, 2)
+        );
+    }
+
+    #[test]
+    fn perda_que_o_fec_cobre_nao_pede_nada() {
+        let mut mt = Montador::new(60_000);
+        let q0 = pacotes(0, 30_000, 0.05);
+        let q1 = pacotes(1, 5000, 0.1);
+        for (i, (c, p)) in q0.iter().enumerate() {
+            if i != 3 && i != 20 {
+                mt.recebe(c, p, 100);
+            }
+        }
+        for (c, p) in &q1 {
+            mt.recebe(c, p, 1_000);
+        }
+        assert!(mt.pedidos(100_000).is_empty());
+        assert_eq!(entregues(&mt.colhe(100_000)), vec![(0, true), (1, false)]);
+    }
+
+    #[test]
+    fn fim_do_quadro_perdido_sem_quadro_novo_pede_pela_cauda() {
+        let mut mt = Montador::new(60_000);
+        let q0 = pacotes(0, 30_000, 0.05);
+        let n = q0.len();
+        for (c, p) in &q0[..n - 5] {
+            mt.recebe(c, p, 1_000);
+        }
+        assert!(mt.pedidos(25_999).is_empty());
+        let ped = mt.pedidos(26_000);
+        assert_eq!(ped.len(), 1);
+        assert_eq!(ped[0].indices, vec![24, 25, 26]); // 3 originais faltando; o reparo inteiro também
+    }
+
+    #[test]
+    fn quadro_inteiro_sumido_e_pedido_inteiro() {
+        let mut mt = Montador::new(60_000);
+        let (q0, q1, q2) = (
+            pacotes(0, 5000, 0.1),
+            pacotes(1, 5000, 0.1),
+            pacotes(2, 5000, 0.1),
+        );
+        for (c, p) in q0.iter().chain(&q2) {
+            mt.recebe(c, p, 1_000);
+        }
+        assert_eq!(entregues(&mt.colhe(1_000)), vec![(0, false)]);
+        assert!(mt.pedidos(3_999).is_empty());
+        assert_eq!(
+            mt.pedidos(4_000),
+            vec![Pedido {
+                quadro: 1,
+                indices: vec![]
+            }]
+        );
+        for (c, p) in &q1 {
+            mt.recebe(&reenviado(*c), p, 9_000);
+        }
+        assert_eq!(entregues(&mt.colhe(9_000)), vec![(1, false), (2, false)]);
+        assert_eq!(mt.rtt_us, 5_000);
+        assert_eq!(mt.salvos_por_reenvio, 1);
+    }
+
+    #[test]
+    fn sem_resposta_pede_de_novo_e_para_no_limite() {
+        let mut mt = Montador::new(10_000_000);
+        let q0 = pacotes(0, 30_000, 0.05);
+        for (c, p) in &q0[..10] {
+            mt.recebe(c, p, 0);
+        }
+        let mut vezes = Vec::new();
+        for t in (25_000..400_000).step_by(1_000) {
+            if !mt.pedidos(t).is_empty() {
+                vezes.push(t);
+            }
+        }
+        assert_eq!(vezes, vec![25_000, 65_000, 105_000, 145_000]);
+    }
+
+    #[test]
+    fn prazo_so_estica_depois_que_o_outro_lado_reenvia() {
+        let mut curto = Montador::new(10_000);
+        assert_eq!(
+            curto.prazo_efetivo(),
+            10_000,
+            "sem reenvio medido, o prazo é o configurado"
+        );
+        curto.rtt_us = 1;
+        assert_eq!(curto.prazo_efetivo(), 20_002);
+        let mut mt = Montador::new(60_000);
+        assert_eq!(mt.prazo_efetivo(), 60_000);
+        mt.rtt_us = 80_000;
+        assert_eq!(mt.prazo_efetivo(), 180_000);
+        mt.rtt_us = 1_000_000;
+        assert_eq!(mt.prazo_efetivo(), PRAZO_MAX_US);
+        mt.rtt_us = 1_000;
+        assert_eq!(mt.prazo_efetivo(), 60_000);
+        mt.pede_reenvio = false;
+        mt.rtt_us = 80_000;
+        assert_eq!(mt.prazo_efetivo(), 60_000);
+    }
+
+    #[test]
+    fn desligado_nao_pede() {
+        let mut mt = Montador::new(60_000);
+        mt.pede_reenvio = false;
+        let q0 = pacotes(0, 30_000, 0.05);
+        for (c, p) in &q0[..5] {
+            mt.recebe(c, p, 0);
+        }
+        assert!(mt.pedidos(1_000_000).is_empty());
+    }
+
+    #[test]
+    fn com_ida_e_volta_medida_pede_de_novo_mais_cedo() {
+        let mut mt = Montador::new(10_000_000);
+        mt.rtt_us = 1_000; // rede local: 2× a ida e volta, mas nunca menos de 5 ms
+        let q0 = pacotes(0, 30_000, 0.05);
+        for (c, p) in &q0[..10] {
+            mt.recebe(c, p, 0);
+        }
+        let vezes: Vec<u64> = (25_000..60_000)
+            .step_by(500)
+            .filter(|&t| !mt.pedidos(t).is_empty())
+            .collect();
+        assert_eq!(vezes, vec![25_000, 30_000, 35_000, 40_000]);
+    }
+
+    #[test]
+    fn ida_e_volta_e_suavizada() {
+        let mut mt = Montador::new(60_000);
+        mt.amostra_rtt(1_000, 9_000); // 8 ms
+        assert_eq!(mt.rtt_us, 8_000);
+        mt.amostra_rtt(1_000, 17_000); // 16 ms: anda 1/8 do caminho
+        assert_eq!(mt.rtt_us, 9_000);
+        mt.amostra_rtt(0, 50_000); // pedido desconhecido: não conta
+        assert_eq!(mt.rtt_us, 9_000);
+    }
+
+    #[test]
+    fn quadro_sumido_para_de_pedir_no_limite() {
+        let mut mt = Montador::new(10_000_000);
+        for (c, p) in pacotes(0, 5000, 0.1).iter().chain(&pacotes(2, 5000, 0.1)) {
+            mt.recebe(c, p, 0);
+        }
+        mt.colhe(0);
+        let vezes: Vec<u64> = (0..400_000)
+            .step_by(1_000)
+            .filter(|&t| !mt.pedidos(t).is_empty())
+            .collect();
+        assert_eq!(vezes, vec![3_000, 43_000, 83_000, 123_000]);
     }
 }

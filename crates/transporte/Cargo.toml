@@ -7,3 +7,6 @@ description = "Transporte do Silli: quadros em pacotes UDP, FEC Reed-Solomon, re
 [dependencies]
 chacha20poly1305 = "0.11"
 reed-solomon-simd = "3.1"
+
+[dev-dependencies]
+socket2 = "0.5"
