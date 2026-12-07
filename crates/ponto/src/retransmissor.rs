@@ -36,6 +36,8 @@ struct Pedido {
     criado: Instant,
     /// Sessão do último OLA repassado: a resposta precisa ser dela.
     ola: Option<u32>,
+    /// OLAs que o PC mandou por aqui (pra saber, se não abrir, de que lado parou).
+    olas_do_pc: u32,
 }
 
 struct Sessao {
@@ -80,10 +82,17 @@ impl Retransmissor {
             if p.quem_ve.ip() != quem_ve.ip() {
                 return false;
             }
-            self.pedidos.remove(i);
+            let velho = self.pedidos.remove(i);
+            self.anota_pedido(&velho, "substituído por outro pedido");
         }
         // Cada endereço procura um PC por vez; o pedido novo substitui o anterior.
-        self.pedidos.retain(|p| p.quem_ve != quem_ve);
+        let (trocados, ficam): (Vec<Pedido>, Vec<Pedido>) = std::mem::take(&mut self.pedidos)
+            .into_iter()
+            .partition(|p| p.quem_ve == quem_ve);
+        self.pedidos = ficam;
+        for p in &trocados {
+            self.anota_pedido(p, "substituído por outro pedido");
+        }
         if self.pedidos.len() >= MAX_PEDIDOS {
             return false;
         }
@@ -93,6 +102,7 @@ impl Retransmissor {
             numero,
             criado: agora,
             ola: None,
+            olas_do_pc: 0,
         });
         true
     }
@@ -163,9 +173,18 @@ impl Retransmissor {
             // O PC só abre outra sessão depois que a anterior acabou, então ela não conta no limite.
             let outras = self.sessoes.iter().filter(|s| s.pc != de).count();
             let p = &mut self.pedidos[i];
+            p.olas_do_pc = p.olas_do_pc.saturating_add(1);
             if passou(p.criado, agora) < ESPERA_DIRETA || outras >= MAX_SESSOES {
                 return Some(None);
             }
+            if p.ola.is_none() {
+                let aviso = format!(
+                    "{} respondeu pelo caminho reserva: OLA repassado a {}",
+                    p.pc, p.quem_ve
+                );
+                self.avisos.push(aviso);
+            }
+            let p = &mut self.pedidos[i];
             p.ola = Some(id);
             return Some(Some(p.quem_ve));
         }
@@ -199,8 +218,13 @@ impl Retransmissor {
 
     /// Esquece pedidos vencidos e sessões em que um dos lados sumiu.
     pub fn limpa(&mut self, agora: Instant) {
-        self.pedidos
-            .retain(|p| passou(p.criado, agora) < VALIDADE_PEDIDO);
+        let (vencidos, ficam): (Vec<Pedido>, Vec<Pedido>) = std::mem::take(&mut self.pedidos)
+            .into_iter()
+            .partition(|p| passou(p.criado, agora) >= VALIDADE_PEDIDO);
+        self.pedidos = ficam;
+        for p in &vencidos {
+            self.anota_pedido(p, "venceu");
+        }
         let (terminadas, vivas) =
             std::mem::take(&mut self.sessoes)
                 .into_iter()
@@ -210,6 +234,20 @@ impl Retransmissor {
                 });
         self.sessoes = vivas;
         self.anota_fim(terminadas);
+    }
+
+    /// Pedido que sai sem ter virado repasse. Não é falha por si: a conexão direta pode ter
+    /// aberto. Mas, se quem vê disse que não conectou, isto diz de que lado parou.
+    fn anota_pedido(&mut self, p: &Pedido, como: &str) {
+        let situacao = match (p.olas_do_pc, p.ola) {
+            (0, _) => "o PC não mandou nenhum OLA por aqui".to_string(),
+            (n, None) => format!("o PC mandou {n} OLA(s), todos antes da vez do reserva"),
+            (n, Some(_)) => format!("o PC mandou {n} OLA(s) e quem vê não respondeu ao repassado"),
+        };
+        self.avisos.push(format!(
+            "pedido {} → {} {como} sem repasse: {situacao}",
+            p.quem_ve, p.pc
+        ));
     }
 
     fn anota_fim(&mut self, terminadas: Vec<Sessao>) {
@@ -434,5 +472,43 @@ mod testes {
             r.pacote(end(20, i), &ola(OLA_RESP, 50), t + s(2.0));
         }
         assert_eq!(r.sessoes.len(), MAX_SESSOES);
+    }
+
+    #[test]
+    fn pedido_que_nao_abre_diz_de_que_lado_parou() {
+        let t = Instant::now();
+        let mut r = Retransmissor::default();
+        // 1) O PC nem chegou a falar com o servidor.
+        assert!(r.oferece(pc(), cel(), 1, t));
+        r.limpa(t + s(12.0));
+        assert!(r.avisos.last().unwrap().ends_with("o PC não mandou nenhum OLA por aqui"));
+        // 2) O PC falou, o OLA foi repassado, quem vê não respondeu.
+        assert!(r.oferece(pc(), cel(), 2, t + s(20.0)));
+        assert_eq!(r.pacote(pc(), &ola(OLA, 9), t + s(20.5)), None);
+        assert_eq!(r.pacote(pc(), &ola(OLA, 9), t + s(22.0)), Some(cel()));
+        assert_eq!(r.pacote(pc(), &ola(OLA, 9), t + s(22.3)), Some(cel()));
+        let repassado = r.avisos.iter().filter(|a| a.contains("OLA repassado")).count();
+        assert_eq!(repassado, 1, "avisa uma vez só por pedido");
+        r.limpa(t + s(32.0));
+        assert!(r
+            .avisos
+            .last()
+            .unwrap()
+            .ends_with("o PC mandou 3 OLA(s) e quem vê não respondeu ao repassado"));
+        // 3) Só OLAs antes da vez do reserva (a conexão direta abriu), trocado por outro pedido.
+        assert!(r.oferece(pc(), cel(), 3, t + s(40.0)));
+        assert_eq!(r.pacote(pc(), &ola(OLA, 9), t + s(40.5)), None);
+        assert!(r.oferece(pc(), cel(), 4, t + s(41.0)));
+        assert!(r
+            .avisos
+            .last()
+            .unwrap()
+            .ends_with("substituído por outro pedido sem repasse: o PC mandou 1 OLA(s), todos antes da vez do reserva"));
+        // Repasse que abre não deixa aviso de pedido.
+        let antes = r.avisos.len();
+        assert_eq!(r.pacote(pc(), &ola(OLA, 5), t + s(43.0)), Some(cel()));
+        assert_eq!(r.pacote(cel(), &ola(OLA_RESP, 5), t + s(43.0)), Some(pc()));
+        r.limpa(t + s(50.0));
+        assert!(r.avisos[antes..].iter().all(|a| !a.starts_with("pedido")));
     }
 }
