@@ -119,8 +119,13 @@ pub struct Paleta {
     veu: Color32,
     /// Relevo das teclas do painel de teclas.
     pub tecla_relevo: Color32,
-    /// O fio decorativo do cartão "Este PC".
-    pub rota_decorativa: Color32,
+    /// Degradê do cartão "Este PC" (do canto de cima à esquerda para o de baixo à direita).
+    pub placa_inicio: Color32,
+    pub placa_final: Color32,
+    /// Contorno do cartão "Este PC": puxado para o âmbar.
+    pub placa_borda: Color32,
+    /// Traço sob cada grupo de 3 números do código deste PC.
+    pub codigo_filete: Color32,
 }
 
 /// Grafite azulado, com o âmbar no gesto principal. É o modo padrão.
@@ -153,7 +158,10 @@ pub const ESCURA: Paleta = Paleta {
     sombra: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x66),
     veu: Color32::from_rgba_premultiplied(0x00, 0x00, 0x00, 0x9C),
     tecla_relevo: Color32::from_rgb(0x10, 0x13, 0x18),
-    rota_decorativa: Color32::from_rgb(0x60, 0x46, 0x2C),
+    placa_inicio: Color32::from_rgb(0x28, 0x2B, 0x2D),
+    placa_final: Color32::from_rgb(0x19, 0x1E, 0x25),
+    placa_borda: Color32::from_rgb(0x50, 0x44, 0x39),
+    codigo_filete: Color32::from_rgb(0x82, 0x61, 0x43),
 };
 
 /// Papel mineral, com o âmbar queimado no gesto principal.
@@ -186,7 +194,10 @@ pub const CLARA: Paleta = Paleta {
     sombra: Color32::from_rgba_premultiplied(0x05, 0x03, 0x01, 0x29),
     veu: Color32::from_rgba_premultiplied(0x09, 0x09, 0x07, 0x73),
     tecla_relevo: Color32::from_rgb(0xC9, 0xCE, 0xC7),
-    rota_decorativa: Color32::from_rgb(0xDF, 0xBA, 0x90),
+    placa_inicio: Color32::from_rgb(0xF8, 0xEB, 0xD3),
+    placa_final: Color32::from_rgb(0xFA, 0xF7, 0xEE),
+    placa_borda: Color32::from_rgb(0xD6, 0xB8, 0x8E),
+    codigo_filete: Color32::from_rgb(0xB9, 0x82, 0x51),
 };
 
 /// Texto sobre o preto em volta da imagem remota (em qualquer modo).
@@ -216,11 +227,6 @@ fn mono(tamanho: f32) -> FontId {
     FontId::new(tamanho, FontFamily::Name("mono".into()))
 }
 
-/// Inicial do nome, no lugar da prévia.
-pub fn letra_grande() -> FontId {
-    negrito(28.0)
-}
-
 /// Título de tela ou de seção: Barlow 20/24, peso 600.
 pub fn titulo(s: impl Into<String>) -> RichText {
     RichText::new(s)
@@ -229,20 +235,87 @@ pub fn titulo(s: impl Into<String>) -> RichText {
         .color(cor().texto)
 }
 
-/// O código deste PC: Space Mono 36/46, algarismos de mesma largura.
-pub fn numero(s: impl Into<String>) -> RichText {
+/// Título de bloco da tela inicial ("Acessar outra tela", "Conexões salvas"): Barlow 26/29, 600.
+/// `tamanho` encolhe na janela estreita.
+pub fn titulo_de_bloco(s: impl Into<String>, tamanho: f32) -> RichText {
     RichText::new(s)
-        .font(mono(36.0))
-        .line_height(Some(46.0))
+        .font(negrito(tamanho))
+        .line_height(Some((tamanho * 1.12).round()))
         .color(cor().texto)
 }
 
-/// Código de 9 números numa linha da lista: Space Mono 13, na cor suave.
-pub fn codigo(s: impl Into<String>) -> RichText {
+/// Nome no cartão de uma conexão salva: Barlow 19/25, 600.
+pub fn nome_de_cartao(s: impl Into<String>, tamanho: f32) -> RichText {
     RichText::new(s)
-        .font(mono(13.0))
-        .line_height(Some(18.0))
-        .color(cor().suave)
+        .font(negrito(tamanho))
+        .line_height(Some((tamanho * 1.3).round()))
+        .color(cor().texto)
+}
+
+/// Letra de um grupo de 3 números do código deste PC (Space Mono, letras juntas).
+pub fn letra_do_codigo(tamanho: f32) -> FontId {
+    mono(tamanho)
+}
+
+/// O código deste PC desenhado em grupos de 3, cada um com um traço âmbar embaixo, como no kit.
+/// `tamanho` é o da letra; se não couber em `largura_max`, encolhe (até 24 px).
+pub fn codigo_grande(
+    ui: &mut egui::Ui,
+    codigo: &str,
+    tamanho: f32,
+    largura_max: f32,
+) -> egui::Response {
+    let p = cor();
+    let grupos: Vec<&str> = codigo.split_whitespace().collect();
+    let monta = |ui: &egui::Ui, tamanho: f32| {
+        let galerias: Vec<_> = grupos
+            .iter()
+            .map(|g| {
+                let mut t = egui::text::LayoutJob::default();
+                t.append(
+                    g,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: mono(tamanho),
+                        color: p.texto,
+                        extra_letter_spacing: -0.055 * tamanho,
+                        line_height: Some((tamanho * 1.12).round()),
+                        ..Default::default()
+                    },
+                );
+                ui.fonts_mut(|f| f.layout_job(t))
+            })
+            .collect();
+        let folga = (0.1 * tamanho).round();
+        let vao = (0.28 * tamanho).round();
+        let largura: f32 = galerias
+            .iter()
+            .map(|g| g.size().x + 2.0 * folga)
+            .sum::<f32>()
+            + vao * galerias.len().saturating_sub(1) as f32;
+        (galerias, folga, vao, largura)
+    };
+    let mut medida = monta(ui, tamanho);
+    if medida.3 > largura_max {
+        let menor = (tamanho * largura_max / medida.3).floor().max(24.0);
+        medida = monta(ui, menor);
+    }
+    let (galerias, folga, vao, largura) = medida;
+    let traco = 2.0;
+    let baixo = if tamanho >= 50.0 { 4.0 } else { 2.0 };
+    let alto = galerias.iter().map(|g| g.size().y).fold(0.0, f32::max) + baixo + traco;
+    let (area, r) = ui.allocate_exact_size(egui::vec2(largura, alto), egui::Sense::hover());
+    let mut x = area.left();
+    for g in galerias {
+        let w = g.size().x + 2.0 * folga;
+        let regua =
+            egui::Rect::from_min_size(egui::pos2(x, area.bottom() - traco), egui::vec2(w, traco));
+        ui.painter().rect_filled(regua, 0.0, p.codigo_filete);
+        ui.painter()
+            .galley(egui::pos2(x + folga, area.top()), g, p.texto);
+        x += w + vao;
+    }
+    r
 }
 
 /// Título dentro de um cartão ou de uma janela.
@@ -508,14 +581,6 @@ pub fn faixa() -> Frame {
     Frame::new().fill(cor().fundo)
 }
 
-/// Linha de uma lista (ex.: conexão salva): superfície com borda, cantos de controle.
-pub fn linha_de_lista() -> Frame {
-    Frame::new()
-        .fill(cor().superficie)
-        .stroke(Stroke::new(1.0, cor().borda))
-        .corner_radius(RAIO_CARTAO)
-}
-
 /// Diálogo que segura a atenção: véu escuro atrás.
 pub fn dialogo(id: &'static str) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id))
@@ -568,6 +633,446 @@ pub fn chip(
         .inner
 }
 
+/// Aba de pasta das conexões salvas: nome e quantidade; a atual em âmbar sobre a seleção.
+pub fn aba(ui: &mut egui::Ui, nome: &str, n: usize, atual: bool, pequena: bool) -> egui::Response {
+    let p = cor();
+    let (letra, conta, lado, altura) = if pequena {
+        (13.0, 11.0, 7.0, 34.0)
+    } else {
+        (15.0, 12.0, 10.0, ALTURA)
+    };
+    let tinta = if atual { p.principal } else { p.texto };
+    let mut t = egui::text::LayoutJob::default();
+    let formato = |fonte: FontId, c: Color32| egui::TextFormat {
+        font_id: fonte,
+        color: c,
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    t.append(nome, 0.0, formato(negrito(letra), tinta));
+    t.append(
+        &n.to_string(),
+        if pequena { 4.0 } else { 7.0 },
+        formato(mono(conta), if atual { p.principal } else { p.suave }),
+    );
+    let letras = ui.fonts_mut(|f| f.layout_job(t));
+    let tamanho = egui::vec2(letras.size().x + 2.0 * lado, altura);
+    let (area, r) = ui.allocate_exact_size(tamanho, egui::Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Tab, true, atual, format!("{nome} ({n})"))
+    });
+    let fundo = if atual {
+        p.selecao
+    } else if r.hovered() {
+        p.secundario_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(area, RAIO, fundo);
+    if atual && r.hovered() {
+        ui.painter().rect_stroke(
+            area,
+            RAIO,
+            Stroke::new(1.0, p.principal),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter()
+        .galley(area.center() - letras.size() / 2.0, letras, tinta);
+    if r.has_focus() {
+        anel_de_foco(ui, area, RAIO);
+    }
+    r
+}
+
+/// Botão quadrado de 36 px com a seta âmbar sobre a seleção: "Conectar" no cartão de uma conexão.
+pub fn seta_de_conectar(ui: &mut egui::Ui, descricao: &str) -> egui::Response {
+    let p = cor();
+    let ligado = ui.is_enabled();
+    let (area, r) = ui.allocate_exact_size(egui::vec2(ALTURA, ALTURA), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ligado, descricao));
+    let (fundo, tinta) = if ligado {
+        (p.selecao, p.principal)
+    } else {
+        (p.indisponivel, p.indisponivel_texto)
+    };
+    ui.painter().rect_filled(area, RAIO, fundo);
+    if ligado && r.hovered() {
+        ui.painter().rect_stroke(
+            area,
+            RAIO,
+            Stroke::new(1.0, p.principal),
+            StrokeKind::Inside,
+        );
+    }
+    ui.painter().text(
+        area.center(),
+        egui::Align2::CENTER_CENTER,
+        icone::ARROW_RIGHT,
+        negrito(17.0),
+        tinta,
+    );
+    if r.has_focus() {
+        anel_de_foco(ui, area, RAIO);
+    }
+    r
+}
+
+/// Escolha entre poucas opções lado a lado (ex.: Escuro / Claro), numa moldura só. Devolve a
+/// opção clicada.
+pub fn segmentos(ui: &mut egui::Ui, opcoes: &[(char, &str)], atual: usize) -> Option<usize> {
+    let p = cor();
+    let mut escolhida = None;
+    Frame::new()
+        .fill(p.fundo)
+        .stroke(Stroke::new(1.0, p.borda))
+        .corner_radius(RAIO)
+        .inner_margin(2)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // Numa linha da direita para a esquerda, a ordem se inverte: desenha de trás para
+                // a frente para que a primeira opção continue à esquerda.
+                let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+                let mut ordem: Vec<(usize, &(char, &str))> = opcoes.iter().enumerate().collect();
+                if rtl {
+                    ordem.reverse();
+                }
+                for (i, (sinal, nome)) in ordem {
+                    let marcado = i == atual;
+                    let b = Botao::novo(Tipo::Item, *nome)
+                        .icone(*sinal)
+                        .marcado(marcado)
+                        .segmento();
+                    if ui.add(b).clicked() && !marcado {
+                        escolhida = Some(i);
+                    }
+                }
+            });
+        });
+    escolhida
+}
+
+/// Liga/desliga em forma de chave (40 × 22): âmbar quando ligada.
+pub fn chave(ui: &mut egui::Ui, ligada: &mut bool, descricao: &str) -> egui::Response {
+    let p = cor();
+    let (area, mut r) = ui.allocate_exact_size(egui::vec2(44.0, ALTURA), egui::Sense::click());
+    if r.clicked() {
+        *ligada = !*ligada;
+        r.mark_changed();
+    }
+    let ativo = ui.is_enabled();
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ativo, *ligada, descricao));
+    let trilho = egui::Rect::from_center_size(area.center(), egui::vec2(40.0, 22.0));
+    let (fundo, bolinha, contorno) = if *ligada {
+        (p.principal, p.principal_texto, p.principal)
+    } else {
+        (p.campo, p.suave, p.contorno)
+    };
+    ui.painter().rect_filled(trilho, 11, fundo);
+    ui.painter()
+        .rect_stroke(trilho, 11, Stroke::new(1.0, contorno), StrokeKind::Inside);
+    let x = if *ligada {
+        trilho.right() - 11.0
+    } else {
+        trilho.left() + 11.0
+    };
+    ui.painter()
+        .circle_filled(egui::pos2(x, trilho.center().y), 7.0, bolinha);
+    if r.has_focus() {
+        anel_de_foco(ui, trilho, 11);
+    }
+    r
+}
+
+/// Tecla de atalho (ex.: Ctrl+Alt+L): Space Mono 11 sobre o fundo, contorno fino.
+pub fn tecla_de_atalho(ui: &mut egui::Ui, s: &str) -> egui::Response {
+    let p = cor();
+    Frame::new()
+        .fill(p.fundo)
+        .stroke(Stroke::new(1.0, p.borda))
+        .corner_radius(4)
+        .inner_margin(Margin::symmetric(5, 2))
+        .show(ui, |ui| {
+            ui.label(RichText::new(s).font(mono(11.0)).color(p.suave))
+        })
+        .inner
+}
+
+/// Painel das Configurações: superfície, cantos de 12 e um cabeçalho de 46 px com ícone âmbar.
+pub fn painel_de_ajustes<R>(
+    ui: &mut egui::Ui,
+    sinal: char,
+    nome: &str,
+    f: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let p = cor();
+    Frame::new()
+        .fill(p.superficie)
+        .stroke(Stroke::new(1.0, p.borda))
+        .corner_radius(RAIO_CARTAO)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let topo = egui::vec2(ui.available_width(), 46.0);
+            let meio = egui::Layout::left_to_right(egui::Align::Center);
+            ui.allocate_ui_with_layout(topo, meio, |ui| {
+                ui.set_min_height(46.0);
+                ui.add_space(16.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(simbolo(sinal, p.principal));
+                ui.label(RichText::new(nome).font(negrito(16.0)).color(p.texto));
+            });
+            separador(ui);
+            f(ui)
+        })
+        .inner
+}
+
+/// Linha fina de borda a borda (entre as opções de um painel).
+pub fn separador(ui: &mut egui::Ui) {
+    let largura = ui.available_width();
+    let (area, _) = ui.allocate_exact_size(egui::vec2(largura, 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(area, 0.0, cor().borda);
+}
+
+/// Uma opção dentro de um painel: 12 × 16 de respiro.
+pub fn ajuste<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    Frame::new()
+        .inner_margin(Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            f(ui)
+        })
+        .inner
+}
+
+/// Nome de uma opção (16/600) e a explicação embaixo (13, suave).
+pub fn nome_do_ajuste(ui: &mut egui::Ui, nome: &str, explica: &[&str]) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.label(
+            RichText::new(nome)
+                .font(negrito(16.0))
+                .line_height(Some(20.0))
+                .color(cor().texto),
+        );
+        for e in explica {
+            ui.add(egui::Label::new(rotulo(*e)).wrap());
+        }
+    });
+}
+
+/// Faixa de alerta (senha bloqueada, sem internet): fundo e letra do estado, ícone de 18, título
+/// 16/20 e corpo 14/20; `f` desenha as ações embaixo.
+pub fn faixa_de_alerta<R>(
+    ui: &mut egui::Ui,
+    tinta: Color32,
+    fundo: Color32,
+    sinal: char,
+    titulo: &str,
+    corpo: &str,
+    f: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    Frame::new()
+        .fill(fundo)
+        .corner_radius(RAIO)
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.label(RichText::new(sinal.to_string()).size(18.0).color(tinta));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    ui.label(
+                        RichText::new(titulo)
+                            .font(negrito(16.0))
+                            .line_height(Some(20.0))
+                            .color(tinta),
+                    );
+                    if !corpo.is_empty() {
+                        ui.add(egui::Label::new(texto(corpo).color(cor().texto)).wrap());
+                    }
+                    ui.add_space(4.0);
+                    f(ui)
+                })
+                .inner
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Placa quadrada com um ícone (topo de diálogo, lista vazia): 44 × 44, raio 12.
+pub fn placa_de_icone(ui: &mut egui::Ui, sinal: char, fundo: Color32, tinta: Color32) {
+    let (area, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
+    ui.painter().rect_filled(area, RAIO_CARTAO, fundo);
+    ui.painter().text(
+        area.center(),
+        egui::Align2::CENTER_CENTER,
+        sinal,
+        negrito(22.0),
+        tinta,
+    );
+}
+
+/// Tentativa em andamento (ex.: "Conectando…"): 36 px de altura em `aviso_fundo` e `aviso`, com
+/// o ícone de girar.
+pub fn progresso(ui: &mut egui::Ui, s: &str) -> egui::Response {
+    let p = cor();
+    let mut t = egui::text::LayoutJob::default();
+    let formato = |fonte: FontId| egui::TextFormat {
+        font_id: fonte,
+        color: p.aviso,
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    t.append(&icone::REFRESH_CW.to_string(), 0.0, formato(negrito(14.0)));
+    t.append(s, 8.0, formato(negrito(14.0)));
+    let letras = ui.fonts_mut(|f| f.layout_job(t));
+    let tamanho = egui::vec2(letras.size().x + 24.0, ALTURA);
+    let (area, r) = ui.allocate_exact_size(tamanho, egui::Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, s));
+    ui.painter().rect_filled(area, RAIO, p.aviso_fundo);
+    ui.painter()
+        .galley(area.center() - letras.size() / 2.0, letras, p.aviso);
+    r
+}
+
+/// Barlow 600 no tamanho pedido (títulos de diálogo).
+pub fn letra_do_titulo(tamanho: f32) -> FontId {
+    negrito(tamanho)
+}
+
+/// O atalho de uma linha de menu, desenhado como tecla na ponta direita da linha.
+pub fn atalho_no_item(ui: &egui::Ui, linha: &egui::Response, s: &str) {
+    let p = cor();
+    let galeria = ui.fonts_mut(|f| f.layout_no_wrap(s.to_string(), mono(11.0), p.suave));
+    let tamanho = galeria.size() + egui::vec2(10.0, 4.0);
+    let area = egui::Rect::from_min_size(
+        egui::pos2(
+            linha.rect.right() - 10.0 - tamanho.x,
+            linha.rect.center().y - tamanho.y / 2.0,
+        ),
+        tamanho,
+    );
+    ui.painter().rect_filled(area, 4, p.fundo);
+    ui.painter()
+        .rect_stroke(area, 4, Stroke::new(1.0, p.borda), StrokeKind::Inside);
+    ui.painter()
+        .galley(area.min + egui::vec2(5.0, 2.0), galeria, p.suave);
+}
+
+/// Selo de estado dentro de um cartão (ex.: "Pronto para receber acesso"): cantos de 5 px,
+/// ponto e rótulo 13/600. Desenhado à mão para não herdar a direção de quem o chama.
+pub fn selo(
+    ui: &mut egui::Ui,
+    cor_letra: Color32,
+    fundo: Color32,
+    s: impl Into<String>,
+    pequeno: bool,
+) -> egui::Response {
+    let (x, y, letra) = if pequeno {
+        (6.0, 3.0, 12.0)
+    } else {
+        (9.0, 5.0, 13.0)
+    };
+    let galeria = ui.fonts_mut(|f| f.layout_no_wrap(s.into(), negrito(letra), cor_letra));
+    let ponto = 7.0;
+    let tamanho = egui::vec2(
+        x + ponto + 7.0 + galeria.size().x + x,
+        galeria.size().y.max(17.0) + 2.0 * y,
+    );
+    let (area, r) = ui.allocate_exact_size(tamanho, egui::Sense::hover());
+    ui.painter().rect_filled(area, 5, fundo);
+    ui.painter().circle_filled(
+        egui::pos2(area.left() + x + ponto / 2.0, area.center().y),
+        3.5,
+        cor_letra,
+    );
+    let onde = egui::pos2(
+        area.left() + x + ponto + 7.0,
+        area.center().y - galeria.size().y / 2.0,
+    );
+    ui.painter().galley(onde, galeria, cor_letra);
+    r
+}
+
+/// Retângulo de cantos redondos pintado com um degradê em diagonal (`angulo` em graus, como no
+/// CSS: 90 = da esquerda para a direita, 180 = de cima para baixo). Só os cantos em `cantos`.
+pub fn degrade(
+    area: egui::Rect,
+    cantos: CornerRadius,
+    de: Color32,
+    para: Color32,
+    angulo: f32,
+) -> egui::Shape {
+    let a = angulo.to_radians();
+    let dir = egui::vec2(a.sin(), -a.cos());
+    let meia = (area.width() * dir.x.abs() + area.height() * dir.y.abs()) / 2.0;
+    let centro = area.center();
+    let cor_em = |q: egui::Pos2| {
+        let t = (((q - centro).dot(dir) / meia.max(1.0)) + 1.0) / 2.0;
+        lerp_cor(de, para, t.clamp(0.0, 1.0))
+    };
+    let mut pontos = Vec::new();
+    let canto = |c: egui::Pos2, r: f32, inicio: f32, pontos: &mut Vec<egui::Pos2>| {
+        if r <= 0.0 {
+            pontos.push(c);
+            return;
+        }
+        for i in 0..=8 {
+            let t = (inicio + 90.0 * i as f32 / 8.0).to_radians();
+            pontos.push(c + egui::vec2(t.cos(), t.sin()) * r);
+        }
+    };
+    let (nw, ne, se, sw) = (
+        f32::from(cantos.nw),
+        f32::from(cantos.ne),
+        f32::from(cantos.se),
+        f32::from(cantos.sw),
+    );
+    let (l, r, t, b) = (area.left(), area.right(), area.top(), area.bottom());
+    if nw > 0.0 {
+        canto(egui::pos2(l + nw, t + nw), nw, 180.0, &mut pontos)
+    } else {
+        pontos.push(egui::pos2(l, t))
+    }
+    if ne > 0.0 {
+        canto(egui::pos2(r - ne, t + ne), ne, 270.0, &mut pontos)
+    } else {
+        pontos.push(egui::pos2(r, t))
+    }
+    if se > 0.0 {
+        canto(egui::pos2(r - se, b - se), se, 0.0, &mut pontos)
+    } else {
+        pontos.push(egui::pos2(r, b))
+    }
+    if sw > 0.0 {
+        canto(egui::pos2(l + sw, b - sw), sw, 90.0, &mut pontos)
+    } else {
+        pontos.push(egui::pos2(l, b))
+    }
+    let mut malha = egui::Mesh::default();
+    malha.colored_vertex(centro, cor_em(centro));
+    for q in &pontos {
+        malha.colored_vertex(*q, cor_em(*q));
+    }
+    let n = pontos.len() as u32;
+    for i in 0..n {
+        malha.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    egui::Shape::mesh(malha)
+}
+
+fn lerp_cor(a: Color32, b: Color32, t: f32) -> Color32 {
+    let [ar, ag, ab, aa] = a.to_array();
+    let [br, bg, bb, ba] = b.to_array();
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgba_premultiplied(m(ar, br), m(ag, bg), m(ab, bb), m(aa, ba))
+}
+
 /// Mesmo anel nas peças do próprio egui (ex.: controle de volume).
 pub fn mostra_foco(ui: &egui::Ui, r: &egui::Response) {
     if r.has_focus() {
@@ -618,6 +1123,9 @@ pub struct Botao {
     seta: bool,
     /// Ícone antes do texto (ver `icone`).
     icone: Option<char>,
+    altura: Option<f32>,
+    /// Dentro de `segmentos`: centralizado, cantos de 5.
+    segmento: bool,
 }
 
 pub fn principal(rotulo: impl Into<String>) -> Botao {
@@ -648,12 +1156,25 @@ impl Botao {
             marcado: None,
             seta: false,
             icone: None,
+            altura: None,
+            segmento: false,
         }
     }
 
     /// Abre um menu (seta para baixo depois do texto).
     pub fn seta(mut self) -> Self {
         self.seta = true;
+        self
+    }
+
+    fn segmento(mut self) -> Self {
+        self.segmento = true;
+        self
+    }
+
+    /// Mais alto que o padrão (36), para acompanhar campos de 42.
+    pub fn altura(mut self, altura: f32) -> Self {
+        self.altura = Some(altura);
         self
     }
 
@@ -684,7 +1205,7 @@ impl egui::Widget for Botao {
     fn ui(self, ui: &mut egui::Ui) -> egui::Response {
         let p = cor();
         let ligado = ui.is_enabled();
-        let item = self.tipo == Tipo::Item;
+        let item = self.tipo == Tipo::Item && !self.segmento;
         let ferramenta = self.tipo == Tipo::Ferramenta;
         // Seta de menu: 8 px de desenho + 6 px de folga depois do texto.
         let seta = if self.seta { 14.0 } else { 0.0 };
@@ -692,6 +1213,7 @@ impl egui::Widget for Botao {
         let letra = match (ligado, self.tipo) {
             (false, _) => p.indisponivel_texto,
             (true, Tipo::Principal) => p.principal_texto,
+            (true, Tipo::Item) if self.segmento && self.marcado == Some(true) => p.principal,
             (true, Tipo::Perigo) => p.erro,
             (true, _) => p.texto,
         };
@@ -725,7 +1247,7 @@ impl egui::Widget for Botao {
         let altura = if ferramenta {
             (letras.size().y + 10.0).max(ALTURA - 6.0)
         } else {
-            (letras.size().y + 16.0).max(ALTURA)
+            (letras.size().y + 16.0).max(self.altura.unwrap_or(ALTURA))
         };
         let (area, r) = ui.allocate_exact_size(egui::vec2(largura, altura), egui::Sense::click());
         r.widget_info(|| {
@@ -754,7 +1276,11 @@ impl egui::Widget for Botao {
             (true, _) if sobre => p.secundario_hover,
             (true, _) => Color32::TRANSPARENT,
         };
-        let raio = CornerRadius::same(if ferramenta { RAIO - 2 } else { RAIO });
+        let raio = CornerRadius::same(if ferramenta || self.segmento {
+            RAIO - 2
+        } else {
+            RAIO
+        });
         ui.painter().rect_filled(area, raio, fundo);
         let contorno = match self.tipo {
             _ if !ligado => None,
@@ -890,16 +1416,6 @@ pub fn campo(
     campo_com_letra(ui, nome, editor, erro, FontId::proportional(14.0))
 }
 
-/// O campo do código de 9 números: Space Mono 16, algarismos de mesma largura.
-pub fn campo_codigo(
-    ui: &mut egui::Ui,
-    nome: &str,
-    editor: egui::TextEdit<'_>,
-    erro: Option<&str>,
-) -> egui::Response {
-    campo_com_letra(ui, nome, editor, erro, mono(16.0))
-}
-
 fn campo_com_letra(
     ui: &mut egui::Ui,
     nome: &str,
@@ -913,6 +1429,94 @@ fn campo_com_letra(
         let r = campo_sem_rotulo(ui, editor.font(letra), erro.is_some()).labelled_by(etiqueta.id);
         if let Some(erro) = erro {
             ui.add(egui::Label::new(rotulo(erro).color(cor().erro)).wrap());
+        }
+        r
+    })
+    .inner
+}
+
+/// Campo da tela inicial: rótulo com uma nota em cinza ao lado (ex.: "opcional"), altura própria
+/// (42 px, 38 na janela estreita) e, na senha, o olho para mostrar o que foi digitado.
+#[allow(clippy::too_many_arguments)]
+pub fn campo_alto(
+    ui: &mut egui::Ui,
+    nome: &str,
+    nota: Option<&str>,
+    editor: egui::TextEdit<'_>,
+    erro: Option<&str>,
+    codigo: bool,
+    altura: f32,
+    olho: Option<&mut bool>,
+) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        let etiqueta = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let e = ui.label(rotulo_de_campo(nome));
+                if let Some(n) = nota {
+                    ui.label(RichText::new(n).size(13.0).color(cor().suave));
+                }
+                e
+            })
+            .inner;
+        let p = cor();
+        let ligado = ui.is_enabled();
+        let direita: i8 = if olho.is_some() { 40 } else { 11 };
+        let letra = if codigo {
+            mono(if altura >= 40.0 { 16.0 } else { 14.0 })
+        } else {
+            FontId::proportional(if altura >= 40.0 { 15.0 } else { 14.0 })
+        };
+        let moldura = Frame::new()
+            .fill(if ligado { p.campo } else { p.indisponivel })
+            .stroke(Stroke::new(
+                1.0,
+                if erro.is_some() { p.erro } else { p.contorno },
+            ))
+            .corner_radius(RAIO)
+            .inner_margin(Margin {
+                left: 11,
+                right: direita,
+                top: 6,
+                bottom: 6,
+            });
+        let r = ui
+            .add(
+                editor
+                    .font(letra)
+                    .text_color(if ligado {
+                        p.texto
+                    } else {
+                        p.indisponivel_texto
+                    })
+                    .frame(moldura)
+                    .desired_width(f32::INFINITY)
+                    .min_size(egui::vec2(0.0, altura))
+                    .align(egui::Align2::LEFT_CENTER),
+            )
+            .labelled_by(etiqueta.id);
+        if r.has_focus() {
+            anel_de_foco(ui, r.rect, RAIO);
+        }
+        if let Some(ver) = olho {
+            let lado = altura - 8.0;
+            let area = egui::Rect::from_min_size(
+                egui::pos2(r.rect.right() - lado - 4.0, r.rect.center().y - lado / 2.0),
+                egui::vec2(lado, lado),
+            );
+            let (sinal, dica) = if *ver {
+                (icone::EYE_OFF, "Esconder a senha")
+            } else {
+                (icone::EYE, "Mostrar a senha")
+            };
+            let b = ui.put(area, ferramenta("").icone(sinal).descricao(dica));
+            if b.on_hover_text(dica).clicked() {
+                *ver = !*ver;
+            }
+        }
+        if let Some(erro) = erro {
+            ui.add(egui::Label::new(rotulo(erro).color(p.erro)).wrap());
         }
         r
     })
@@ -1122,6 +1726,10 @@ mod testes {
                 ("erro", p.erro),
                 ("foco", p.foco),
                 ("selecao", p.selecao),
+                ("placa_inicio", p.placa_inicio),
+                ("placa_final", p.placa_final),
+                ("placa_borda", p.placa_borda),
+                ("codigo_filete", p.codigo_filete),
             ] {
                 let [r, g, b2, _] = c.to_array();
                 let linha = format!("\"{nome}\": \"#{r:02X}{g:02X}{b2:02X}\"");

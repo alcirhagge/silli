@@ -687,7 +687,7 @@ pub fn roda(
                 atualiza(&|e| {
                     e.em_sessao = None;
                     e.pedido = None;
-                    e.situacao = "sessão interrompida; pronto pra receber acesso".into();
+                    e.situacao = "sessão interrompida; pronto para receber acesso".into();
                 });
             }
             // O transporte usa nonblocking no mesmo socket. Restaura o modo do registro.
@@ -781,7 +781,7 @@ pub fn roda(
                     );
                 }
                 ultima_resposta = Some(Instant::now());
-                atualiza(&|e| e.situacao = "pronto pra receber acesso".into());
+                atualiza(&|e| e.situacao = "pronto para receber acesso".into());
                 continue;
             }
             Some(Msg::Registrado {
@@ -893,7 +893,7 @@ pub fn roda(
                 registro::conexao(&format!("anfitrião: sessão terminou com erro: {e}"));
                 println!("anfitrião: sessão terminou com erro: {e}");
             }
-            marca("pronto pra receber acesso".into(), None);
+            marca("pronto para receber acesso".into(), None);
         }));
     }
 }

@@ -21,9 +21,11 @@
   controles de 36 px, letras de 14 px, títulos de 20 px e cartões com borda de 1 px. O **modo escuro é o
   padrão**, com o botão de sol/lua na barra de cima. Cores sempre por `tema::cor()` (paleta do modo atual).
   O Android usa 48 dp.
-- Tela inicial do Windows: "Este PC" (o código em Space Mono 36) e "Acessar outra tela" lado a lado, com a
-  mesma altura; embaixo, as conexões salvas numa lista de linhas de largura inteira (prévia, nome, código,
-  Conectar, ⋮), agrupadas em pastas. Senha, atualizações, atalhos e "Sair" ficam em **Configurações**.
+- Tela inicial do Windows (direção "código", escolhida pelo Alcir em 09/12/2026; desenho e medidas em
+  `silli/espec-desktop.md`): o cartão "Este PC" com o código grande (Space Mono, traço âmbar sob cada grupo) e o
+  selo de estado, e "Acessar outra tela" ao lado, sem cartão; embaixo, as conexões salvas em cartões com prévia
+  (3 colunas até 1040 px, 4 acima, 2 na janela estreita) e as pastas em abas. Senha, atualizações, atalhos e
+  "Sair" ficam em **Configurações** (Preferências e Sobre lado a lado).
 - Os estados vêm de eventos reais: `Tentativa` (Windows, em `main.rs`) e `Motivo` (Android, em
   `crates/movel/src/motor.rs`). Não deduza o estado pelo texto do aviso; a exceção é a senha errada
   no Windows, comparada com `aperto::texto_resposta`.

@@ -76,8 +76,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 26";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}26";
+const TITULO_APP: &str = "silli 0.1.0 - Build 27";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}27";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -1598,6 +1598,14 @@ struct AppSilli {
     /// Último pedido de aceite que já trouxe a janela pra frente.
     pedido_visto: u64,
     lembrar_senha: bool,
+    /// O olho do campo de senha da tela inicial.
+    ver_senha: bool,
+    /// "Inserir código" (lista vazia) pede o foco no campo do código.
+    focar_codigo: bool,
+    /// Último pedido de acesso que já recebeu o foco em "Recusar".
+    pedido_focado: u64,
+    /// O olho do campo "Nova senha" das Configurações.
+    ver_nova_senha: bool,
     audio_cfg: audio::Settings,
     chat_aberto: bool,
     chat_input: String,
@@ -1649,6 +1657,10 @@ impl AppSilli {
             sair: false,
             pedido_visto: 0,
             lembrar_senha: false,
+            ver_senha: false,
+            focar_codigo: false,
+            pedido_focado: 0,
+            ver_nova_senha: false,
             audio_cfg: audio::Settings::default(),
             chat_aberto: false,
             chat_input: String::new(),
@@ -2289,7 +2301,9 @@ impl eframe::App for AppSilli {
         let ponteiro = ctx.input(|i| i.pointer.latest_pos());
         let mut barra_rect: Option<egui::Rect> = None;
         if !self.tela_cheia {
-            let moldura = tema::faixa().inner_margin(8);
+            let moldura = egui::Frame::new()
+                .fill(tema::cor().superficie)
+                .inner_margin(egui::Margin::symmetric(12, 11));
             let r = egui::Panel::top("barra")
                 .frame(moldura)
                 .show(ui, |ui| self.barra(ui, monitor, monitores, par, &status));
@@ -2508,7 +2522,7 @@ mod testes_tela {
         fn ctx(app: &AppSilli) -> &egui::Context {
             app.c.ctx.get().unwrap()
         }
-        const CENAS: [(&str, [f32; 2], Muda); 24] = [
+        const CENAS: [(&str, [f32; 2], Muda); 26] = [
             ("inicial-1280", [1280.0, 760.0], |_| {}),
             ("inicial-1920", [1920.0, 1040.0], |_| {}),
             ("claro-1280", [1280.0, 760.0], |a| tema::define_escuro(ctx(a), false)),
@@ -2535,7 +2549,7 @@ mod testes_tela {
                 inicial(a, Tentativa::Parada, "");
                 let mut e = a.estado.lock().unwrap();
                 e.codigo = 599_702_925;
-                e.situacao = "pronto pra receber acesso".into();
+                e.situacao = "pronto para receber acesso".into();
                 let nome = "alguém com um nome bem comprido @ NOTEBOOK";
                 e.em_sessao = Some(("10.0.0.5:47801".parse().unwrap(), nome.into()));
             }),
@@ -2604,6 +2618,15 @@ mod testes_tela {
                 a.senha_conferida = true;
                 a.aviso_opcoes = "Senha salva e conferida (14 caracteres). Quem acessar este PC usa ela a partir de agora.".into();
             }),
+            ("primeiro-uso-1280", [1280.0, 760.0], |a| {
+                a.configuracoes = false;
+                a.c.recentes.lock().unwrap().clear();
+                let mut e = a.estado.lock().unwrap();
+                e.falhas.lock().unwrap().clear();
+                e.anfitriao_ativo = true;
+                e.senha_configurada = true;
+            }),
+            ("primeiro-uso-420", [420.0, 760.0], |_| {}),
         ];
 
         struct Fotografo {
