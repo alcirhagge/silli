@@ -13,10 +13,14 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.os.Build
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -36,32 +40,45 @@ import android.widget.TextView
 
 /**
  * Identidade visual do silli no Android: cores, letras, medidas e componentes num lugar só.
- * A referência é o manual silli-manual-claude-code.pdf, na raiz do projeto.
+ * A referência é o kit em silli/ (tokens.json, componentes.md); o celular usa o modo escuro.
  */
 object Visual {
-    const val AMEIXA = 0xFF380F32.toInt()
-    const val CREME = 0xFFFFF9E8.toInt()
-    const val MANTEIGA = 0xFFFFF195.toInt()
-    const val CONECTADO = 0xFF216048.toInt()
-    const val ERRO = 0xFF982B38.toInt()
-    const val INDISPONIVEL = 0xFFE8DDD8.toInt()
+    // Cores de silli/tokens.json, modo escuro.
+    const val FUNDO = 0xFF101318.toInt()
+    const val SUPERFICIE = 0xFF191E25.toInt()
+    const val CAMPO = 0xFF12161B.toInt()
+    const val TEXTO = 0xFFF3F1EB.toInt()
+    const val SUAVE = 0xFFADB6C2.toInt()
+    const val BORDA = 0xFF343C47.toInt()
+    const val CONTORNO = 0xFF83909E.toInt()
+    const val DESTAQUE = 0xFF24303A.toInt()
+    const val PRINCIPAL = 0xFFFFB35C.toInt()
+    const val PRINCIPAL_TEXTO = 0xFF211406.toInt()
+    private const val PRINCIPAL_PRESSIONADO = 0xFFEF9C42.toInt()
+    private const val SECUNDARIO_PRESSIONADO = 0xFF303B47.toInt()
+    private const val INDISPONIVEL = 0xFF272D36.toInt()
+    private const val INDISPONIVEL_TEXTO = 0xFFB4BCC7.toInt()
+    const val CONECTADO = 0xFF79D8B0.toInt()
+    const val CONECTADO_FUNDO = 0xFF20352F.toInt()
+    const val ERRO = 0xFFFF9B92.toInt()
+    const val PERIGO_FUNDO = 0xFF3B2427.toInt()
+    private const val PERIGO_PRESSIONADO = 0xFF512B30.toInt()
+    const val AVISO = 0xFFFFC780.toInt()
+    const val FOCO = 0xFFFFD190.toInt()
+    const val SELECAO = 0xFF3E2C1B.toInt()
 
-    /** Dica dentro do campo: mais clara que o texto digitado, ainda legível. */
-    private const val DICA = 0xFF745569.toInt()
-
-    /** Fundo das teclas do painel de teclas (texto ameixa por cima: contraste de 12:1). */
-    const val TECLA = 0xFFF2E4CC.toInt()
-    const val TECLA_APERTADA = 0xFFE2CCA8.toInt()
+    /** Teclas do painel de teclas: um degrau acima da superfície. */
+    const val TECLA = 0xFF242B34.toInt()
+    const val TECLA_APERTADA = 0xFF303B47.toInt()
 
     const val ALTURA = 48
 
     /** Tecla do painel: um pouco mais baixa que o botão, como no teclado do celular. */
     const val ALTURA_TECLA = 44
 
-    /** Raio maior que qualquer botão: vira pílula (e círculo, se for quadrado). */
-    const val PILULA = 999
+    /** Cantos dos controles e dos cartões. */
+    const val RAIO = 10
     const val RAIO_CARTAO = 16
-    const val RELEVO = 3
 
     /** Largura máxima de um formulário. */
     const val FORMULARIO = 480
@@ -86,22 +103,107 @@ object Visual {
         setTextColor(cor)
     }
 
-    /** Título de tela: 28/34, peso 800. */
-    fun titulo(ctx: Context, s: String) = novo(ctx, s, AMEIXA).apply {
-        letra(this, R.font.open_sans_extrabold, 28, 34)
+    /** Título de tela: Barlow 24/28, peso 600. */
+    fun titulo(ctx: Context, s: String) = novo(ctx, s, TEXTO).apply {
+        letra(this, R.font.barlow_semibold, 24, 28)
         if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
     }
 
     fun subtitulo(ctx: Context, s: String) =
-        novo(ctx, s, AMEIXA).apply { letra(this, R.font.open_sans_bold, 16, 24) }
+        novo(ctx, s, TEXTO).apply { letra(this, R.font.barlow_semibold, 17, 22) }
 
     /** Corpo: 16/24. */
-    fun texto(ctx: Context, s: String, cor: Int = AMEIXA) =
-        novo(ctx, s, cor).apply { letra(this, R.font.open_sans_regular, 16, 24) }
+    fun texto(ctx: Context, s: String, cor: Int = TEXTO) =
+        novo(ctx, s, cor).apply { letra(this, R.font.barlow_regular, 16, 24) }
 
-    /** Rótulos e detalhes: 14/20. */
-    fun rotulo(ctx: Context, s: String, cor: Int = AMEIXA) =
-        novo(ctx, s, cor).apply { letra(this, R.font.open_sans_regular, 14, 20) }
+    /** Rótulos e detalhes: 14/20, na cor suave. */
+    fun rotulo(ctx: Context, s: String, cor: Int = SUAVE) =
+        novo(ctx, s, cor).apply { letra(this, R.font.barlow_regular, 14, 20) }
+
+    /** Rótulo de seção ou de campo: 14/18, peso 600. */
+    fun rotuloForte(ctx: Context, s: String, cor: Int = TEXTO) =
+        novo(ctx, s, cor).apply { letra(this, R.font.barlow_semibold, 14, 18) }
+
+    /** Código de 9 números: Space Mono, algarismos de mesma largura. */
+    fun codigo(ctx: Context, s: String, tamanho: Int = 14, cor: Int = SUAVE) =
+        novo(ctx, s, cor).apply { letra(this, R.font.space_mono_regular, tamanho, tamanho + 6) }
+
+    /** Ícones de interface (Lucide, licença ISC): letras de res/font/lucide.ttf. */
+    object Icone {
+        const val SETA = '\ue049'
+        const val COPIAR = '\ue09e'
+        const val ENTRAR = '\ue10d'
+        const val SAIR = '\ue10e'
+        const val TECLADO = '\ue284'
+        const val CLIQUE = '\ue120'
+        const val GAMER = '\ue0df'
+        const val TOUCHPAD = '\ue449'
+        const val MAO = '\ue1d7'
+        const val AJUDA = '\ue082'
+        const val FECHAR = '\ue1b2'
+        const val MONITOR = '\ue11d'
+        const val QUALIDADE = '\ue1bf'
+        const val SOM = '\ue1ab'
+        const val COPIADO = '\ue06c'
+        const val BAIXAR = '\ue0b2'
+        const val LIXO = '\ue18e'
+        const val CADEADO = '\ue10b'
+        const val COMANDO = '\ue09a'
+        const val GIRAR = '\ue145'
+    }
+
+    private var lucide: Typeface? = null
+
+    fun fonteDosIcones(ctx: Context): Typeface =
+        lucide ?: ctx.resources.getFont(R.font.lucide).also { lucide = it }
+
+    /** Desenha um ícone da Lucide no meio do texto, na cor e na altura do texto em volta. */
+    private class IconeSpan(private val fonte: Typeface, private val escala: Float) : ReplacementSpan() {
+        override fun getSize(p: Paint, t: CharSequence, i: Int, f: Int, fm: Paint.FontMetricsInt?): Int {
+            val antes = p.typeface
+            val tamanho = p.textSize
+            p.typeface = fonte
+            p.textSize = tamanho * escala
+            val w = p.measureText(t, i, f)
+            p.typeface = antes
+            p.textSize = tamanho
+            return w.toInt()
+        }
+
+        override fun draw(
+            c: Canvas, t: CharSequence, i: Int, f: Int, x: Float, top: Int, y: Int, bottom: Int, p: Paint,
+        ) {
+            val antes = p.typeface
+            val tamanho = p.textSize
+            p.typeface = fonte
+            p.textSize = tamanho * escala
+            // Centraliza o ícone na altura da linha.
+            val m = p.fontMetrics
+            val base = (top + bottom) / 2f - (m.ascent + m.descent) / 2f
+            c.drawText(t, i, f, x, base, p)
+            p.typeface = antes
+            p.textSize = tamanho
+        }
+    }
+
+    /** Texto com um ícone na frente: "→  Conectar". */
+    fun comIcone(ctx: Context, icone: Char, s: String): CharSequence {
+        val b = SpannableStringBuilder()
+        b.append(icone.toString())
+        b.setSpan(IconeSpan(fonteDosIcones(ctx), 1.15f), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        if (s.isNotEmpty()) b.append("\u2002").append(s)
+        return b
+    }
+
+    /** Ícone solto, do tamanho de um controle. */
+    fun icone(ctx: Context, icone: Char, cor: Int = SUAVE, tamanho: Int = 18) = TextView(ctx).apply {
+        text = icone.toString()
+        typeface = fonteDosIcones(ctx)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, tamanho.toFloat())
+        setTextColor(cor)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        includeFontPadding = false
+    }
 
     /** Ponto colorido + texto: a cor nunca informa sozinha. */
     fun estado(v: TextView, cor: Int, s: String) {
@@ -110,26 +212,29 @@ object Visual {
     }
 
     /**
-     * Tipos de botão. Todos são pílulas (cantos inteiramente redondos) e têm 48 dp de altura,
-     * menos a tecla, que tem 44 dp para caber mais linhas acima do teclado do celular.
+     * Tipos de botão: cantos de 10 dp e 48 dp de altura, menos a tecla, que tem 44 dp para caber
+     * mais linhas acima do teclado do celular.
      */
     enum class Tipo {
-        /** Ameixa com relevo: a ação principal da tela. */
+        /** Âmbar cheio: a ação principal da tela. */
         PRINCIPAL,
 
-        /** Creme com contorno: as demais ações. */
+        /** Contorno fino sobre o fundo: as demais ações. */
         SECUNDARIO,
 
-        /** Tecla do painel de teclas e abas: fundo bege, sem contorno; marcada fica ameixa. */
+        /** Encerrar e remover: vermelho com fundo próprio. */
+        PERIGO,
+
+        /** Tecla do painel de teclas e abas: um degrau acima da superfície; marcada fica âmbar. */
         TECLA,
     }
 
-    /** Botão: 48 dp de altura, 20 dp de lado; o principal tem mais 3 dp de relevo. */
+    /** Botão: 48 dp de altura, 18 dp de lado. */
     class Botao(ctx: Context, s: String, private val tipo: Tipo) : Button(ctx) {
         private val principal = tipo == Tipo.PRINCIPAL
-        private val moldura = Moldura(ctx, PILULA, if (principal) RELEVO else 0)
+        private val moldura = Moldura(ctx, RAIO, 0)
         private val um = ctx.resources.displayMetrics.density
-        private val lado = dp(ctx, if (tipo == Tipo.TECLA) 8 else 20)
+        private val lado = dp(ctx, if (tipo == Tipo.TECLA) 8 else 18)
         private val traco = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 2 * um
@@ -137,8 +242,6 @@ object Visual {
             strokeJoin = Paint.Join.ROUND
         }
         private val caminho = Path()
-        private var descida = 0f
-        private var animacao: ValueAnimator? = null
 
         /** Liga/desliga (ex.: Ctrl preso, som ligado). */
         var marcado = false
@@ -173,9 +276,9 @@ object Visual {
             stateListAnimator = null
             elevation = 0f
             if (tipo == Tipo.TECLA) {
-                letra(this, R.font.open_sans_bold, 14, 20)
+                letra(this, R.font.barlow_semibold, 14, 20)
             } else {
-                letra(this, R.font.open_sans_bold, 16, 24)
+                letra(this, R.font.barlow_semibold, 16, 22)
             }
             gravity = Gravity.CENTER
             includeFontPadding = false
@@ -197,23 +300,51 @@ object Visual {
             invalidate()
         }
 
+        /** Põe um ícone da Lucide antes do texto; o leitor de tela fala só o texto. */
+        fun icone(c: Char): Botao {
+            val s = text.toString()
+            if (s.isEmpty()) {
+                // Só o ícone: a própria letra da Lucide, sem span (o span sozinho na linha some).
+                typeface = fonteDosIcones(context)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+                text = c.toString()
+            } else {
+                text = comIcone(context, c, s)
+                contentDescription = s
+            }
+            return this
+        }
+
         private fun pinta() {
             val marcadoTecla = tipo == Tipo.TECLA && marcado
             moldura.fundo = when {
                 !isEnabled -> INDISPONIVEL
-                principal -> AMEIXA
-                marcadoTecla -> AMEIXA
+                principal && isPressed -> PRINCIPAL_PRESSIONADO
+                principal -> PRINCIPAL
+                tipo == Tipo.PERIGO && isPressed -> PERIGO_PRESSIONADO
+                tipo == Tipo.PERIGO -> PERIGO_FUNDO
+                marcadoTecla -> PRINCIPAL
                 isPressed && tipo == Tipo.TECLA -> TECLA_APERTADA
-                isPressed -> TECLA
-                marcado -> MANTEIGA
+                isPressed -> SECUNDARIO_PRESSIONADO
+                marcado -> SELECAO
                 tipo == Tipo.TECLA -> TECLA
-                else -> CREME
+                else -> Color.TRANSPARENT
             }
-            val contorno = isEnabled && tipo == Tipo.SECUNDARIO
-            moldura.borda = if (contorno) AMEIXA else Color.TRANSPARENT
-            moldura.comRelevo = isEnabled && principal
-            val claro = isEnabled && (principal || marcadoTecla)
-            setTextColor(if (claro) CREME else AMEIXA)
+            moldura.borda = when {
+                !isEnabled -> Color.TRANSPARENT
+                tipo == Tipo.PERIGO -> ERRO
+                tipo == Tipo.SECUNDARIO && marcado -> PRINCIPAL
+                tipo == Tipo.SECUNDARIO -> CONTORNO
+                else -> Color.TRANSPARENT
+            }
+            setTextColor(
+                when {
+                    !isEnabled -> INDISPONIVEL_TEXTO
+                    principal || marcadoTecla -> PRINCIPAL_TEXTO
+                    tipo == Tipo.PERIGO -> ERRO
+                    else -> TEXTO
+                },
+            )
             moldura.invalidateSelf()
             invalidate()
         }
@@ -228,42 +359,11 @@ object Visual {
             super.drawableStateChanged()
             @Suppress("SENSELESS_COMPARISON")
             if (moldura == null) return // chamado pelo construtor da classe de cima
-            if (!principal) {
-                pinta()
-                return
-            }
-            val alvo = if (isPressed && isEnabled && principal) 1f else 0f
-            if (movimentoReduzido()) {
-                // O botão fica imóvel; só a sombra some.
-                moldura.comRelevo = isEnabled && principal && !isPressed
-                moldura.invalidateSelf()
-                return
-            }
-            if (animacao?.animatedValue == alvo || (animacao == null && alvo == descida)) return
-            animacao?.cancel()
-            animacao = ValueAnimator.ofFloat(descida, alvo).apply {
-                duration = 120
-                addUpdateListener {
-                    descida = it.animatedValue as Float
-                    moldura.descida = descida
-                    invalidate()
-                }
-                start()
-            }
-        }
-
-        override fun onHoverEvent(e: MotionEvent): Boolean {
-            if (e.action == MotionEvent.ACTION_HOVER_ENTER && isEnabled) {
-                paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
-            } else if (e.action == MotionEvent.ACTION_HOVER_EXIT) {
-                paintFlags = paintFlags and Paint.UNDERLINE_TEXT_FLAG.inv()
-            }
-            return super.onHoverEvent(e)
+            pinta()
         }
 
         override fun onDraw(c: Canvas) {
             c.save()
-            c.translate(0f, descida * moldura.relevo)
             super.onDraw(c)
             val meio = (height - moldura.relevo) / 2f
             traco.color = currentTextColor
@@ -272,10 +372,12 @@ object Visual {
                 val r = 9 * um
                 val x = lado + r
                 if (marcado) {
+                    // Ligado: âmbar com o visto escuro, como a caixa de marcar do Windows.
                     traco.style = Paint.Style.FILL
+                    if (tipo != Tipo.TECLA && isEnabled) traco.color = PRINCIPAL
                     c.drawCircle(x, meio, r, traco)
                     traco.style = Paint.Style.STROKE
-                    traco.color = MANTEIGA
+                    traco.color = if (tipo == Tipo.TECLA) PRINCIPAL else PRINCIPAL_TEXTO
                     caminho.reset()
                     caminho.moveTo(x - 4 * um, meio)
                     caminho.lineTo(x - 1 * um, meio + 3 * um)
@@ -303,6 +405,9 @@ object Visual {
 
     fun secundario(ctx: Context, s: String, toque: (View) -> Unit) =
         Botao(ctx, s, Tipo.SECUNDARIO).apply { setOnClickListener(toque) }
+
+    fun perigo(ctx: Context, s: String, toque: (View) -> Unit) =
+        Botao(ctx, s, Tipo.PERIGO).apply { setOnClickListener(toque) }
 
     /** Tecla do painel de teclas (ou aba dele). */
     fun tecla(ctx: Context, s: String, toque: (View) -> Unit) =
@@ -350,8 +455,8 @@ object Visual {
 
     /** Campo com rótulo sempre visível e, se houver erro, como corrigir logo abaixo. */
     @SuppressLint("ViewConstructor")
-    class Campo(ctx: Context, nome: String, dica: String) : LinearLayout(ctx) {
-        private val moldura = Moldura(ctx, PILULA, 0)
+    class Campo(ctx: Context, nome: String, dica: String, mono: Boolean = false) : LinearLayout(ctx) {
+        private val moldura = Moldura(ctx, RAIO, 0)
         private val erro = rotulo(ctx, "", ERRO)
         val editor = EditText(ctx)
 
@@ -361,20 +466,24 @@ object Visual {
             editor.apply {
                 id = View.generateViewId()
                 hint = dica
-                setTextColor(AMEIXA)
-                setHintTextColor(DICA)
-                letra(this, R.font.open_sans_regular, 16, 24)
+                setTextColor(TEXTO)
+                setHintTextColor(SUAVE)
+                if (mono) {
+                    letra(this, R.font.space_mono_regular, 16, 22)
+                } else {
+                    letra(this, R.font.barlow_regular, 16, 22)
+                }
                 defaultFocusHighlightEnabled = false
                 background = moldura
                 minHeight = dp(ctx, ALTURA)
-                setPadding(dp(ctx, 20), dp(ctx, 8), dp(ctx, 20), dp(ctx, 8))
+                setPadding(dp(ctx, 16), dp(ctx, 8), dp(ctx, 16), dp(ctx, 8))
                 importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
                 setSingleLine()
             }
-            addView(rotulo(ctx, nome).apply { labelFor = editor.id })
+            addView(rotuloForte(ctx, nome).apply { labelFor = editor.id })
             addView(
                 editor,
-                LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(ctx, 8) },
+                LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(ctx, 6) },
             )
             erro.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             addView(erro, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(ctx, 8) })
@@ -384,8 +493,8 @@ object Visual {
         fun mostraErro(s: String) {
             erro.text = s
             erro.visibility = if (s.isEmpty()) View.GONE else View.VISIBLE
-            moldura.fundo = if (isEnabled) CREME else INDISPONIVEL
-            moldura.borda = if (s.isEmpty()) AMEIXA else ERRO
+            moldura.fundo = if (isEnabled) CAMPO else INDISPONIVEL
+            moldura.borda = if (s.isEmpty()) CONTORNO else ERRO
             moldura.invalidateSelf()
         }
 
@@ -396,35 +505,38 @@ object Visual {
         }
     }
 
-    /** Cartão comum: plano, borda de 2 dp, raio de 16 dp e 24 dp de respiro. */
+    /** Cartão comum: superfície, borda de 1 dp, raio de 16 dp e 20 dp de respiro. */
     fun cartao(ctx: Context) = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = Moldura(ctx, RAIO_CARTAO, 0)
-        val p = dp(ctx, 24)
+        background = Moldura(ctx, RAIO_CARTAO, 0).apply {
+            fundo = SUPERFICIE
+            borda = BORDA
+        }
+        val p = dp(ctx, 20)
         setPadding(p, p, p, p)
         solta(this)
     }
 
-    /** Faixa de abertura da marca: manteiga, sem contorno. */
+    /** Faixa de abertura da marca: o próprio fundo (o logo fala sozinho). */
     fun faixa(ctx: Context): Drawable = Moldura(ctx, RAIO_CARTAO, 0).apply {
-        fundo = MANTEIGA
+        fundo = Color.TRANSPARENT
         borda = Color.TRANSPARENT
     }
 
-    /** Véu sobre a imagem atrás da gaveta: ameixa a 32%, como atrás do diálogo. */
-    const val VEU = 0x52380F32
+    /** Véu sobre a imagem atrás da gaveta: preto a 61%, como atrás do diálogo. */
+    const val VEU = 0x9C000000.toInt()
 
     /**
-     * Gaveta que sai da borda direita: creme, cantos de 16 dp do lado de dentro e borda ameixa
-     * de 2 dp só no lado de dentro (as outras ficam fora da tela).
+     * Gaveta que sai da borda direita: superfície, cantos de 16 dp do lado de dentro e borda de
+     * 1 dp só no lado de dentro (as outras ficam fora da tela).
      */
     fun gaveta(ctx: Context): Drawable {
         val r = dp(ctx, RAIO_CARTAO).toFloat()
-        val b = dp(ctx, 2)
+        val b = dp(ctx, 1)
         val forma = GradientDrawable().apply {
             cornerRadii = floatArrayOf(r, r, 0f, 0f, 0f, 0f, r, r)
-            setColor(CREME)
-            setStroke(b, AMEIXA)
+            setColor(SUPERFICIE)
+            setStroke(b, BORDA)
         }
         return InsetDrawable(forma, 0, -b, -b, -b)
     }
@@ -476,22 +588,22 @@ object Visual {
         override fun onDraw(c: Canvas) {
             val w = width.toFloat()
             val h = height.toFloat()
-            val r = 12 * um
-            caixa.set(w - 24 * um, (h - 64 * um) / 2, w + r, (h + 64 * um) / 2)
+            val r = 10 * um
+            caixa.set(w - 26 * um, (h - 60 * um) / 2, w + r, (h + 60 * um) / 2)
             pincel.style = Paint.Style.FILL
-            pincel.color = if (isPressed) AMEIXA else 0xE6380F32.toInt()
+            pincel.color = if (isPressed) SUPERFICIE else 0xE6191E25.toInt()
             c.drawRoundRect(caixa, r, r, pincel)
             pincel.style = Paint.Style.STROKE
-            pincel.strokeWidth = 1.5f * um
-            pincel.color = 0x99FFF9E8.toInt()
+            pincel.strokeWidth = 1f * um
+            pincel.color = if (isPressed) PRINCIPAL else CONTORNO
             c.drawRoundRect(caixa, r, r, pincel)
             // Seta para a esquerda: "puxe para cá".
             val cx = caixa.left + 12 * um
             val cy = h / 2
-            pincel.strokeWidth = 2.5f * um
+            pincel.strokeWidth = 2f * um
             pincel.strokeCap = Paint.Cap.ROUND
             pincel.strokeJoin = Paint.Join.ROUND
-            pincel.color = CREME
+            pincel.color = TEXTO
             seta.reset()
             seta.moveTo(cx + 3 * um, cy - 7 * um)
             seta.lineTo(cx - 3 * um, cy)
@@ -546,7 +658,7 @@ object Visual {
         v.clipToPadding = false
     }
 
-    /** Diálogo com sombra de painel sobre um fundo ameixa a 32%. Ao fechar, o foco volta sozinho. */
+    /** Diálogo em painel sobre o véu preto. Ao fechar, o foco volta sozinho. */
     fun dialogo(
         tela: Activity,
         nome: String,
@@ -561,8 +673,7 @@ object Visual {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.painel)
             val p = dp(tela, 24)
-            // A sombra ocupa 4 dp à direita e 6 dp embaixo.
-            setPadding(p, p, p + dp(tela, 4), p + dp(tela, 6))
+            setPadding(p, p, p, p)
             isClickable = true
             solta(this)
         }
@@ -636,8 +747,8 @@ object Visual {
         private val pincel = Paint(Paint.ANTI_ALIAS_FLAG)
         private var focado = false
         val relevo = dp(ctx, relevo)
-        var fundo = CREME
-        var borda = AMEIXA
+        var fundo = CAMPO
+        var borda = CONTORNO
         var comRelevo = false
         var descida = 0f
 
@@ -662,18 +773,17 @@ object Visual {
 
         override fun draw(c: Canvas) {
             pincel.style = Paint.Style.FILL
-            if (comRelevo) caixa(c, AMEIXA, relevo.toFloat(), 0f, 0f)
             val topo = descida * relevo
-            caixa(c, fundo, topo, 0f, 0f)
+            if (fundo != Color.TRANSPARENT) caixa(c, fundo, topo, 0f, 0f)
             pincel.style = Paint.Style.STROKE
             if (borda != Color.TRANSPARENT) {
-                pincel.strokeWidth = 2 * um
-                caixa(c, borda, topo, um, um)
+                pincel.strokeWidth = um
+                caixa(c, borda, topo, um / 2, um / 2)
             }
             if (focado) {
-                // O meio do traço fica a 4,5 dp, em volta do botão inteiro (com o relevo).
-                pincel.strokeWidth = 3 * um
-                pincel.color = AMEIXA
+                // O meio do traço fica a 4,5 dp, em volta do controle inteiro.
+                pincel.strokeWidth = 2 * um
+                pincel.color = FOCO
                 val f = 4.5f * um
                 val b = bounds
                 val r = raioReal() + f

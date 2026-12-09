@@ -34,7 +34,7 @@
 
 | Modo claro | Configurações | Sessão |
 |---|---|---|
-| ![Modo claro](docs/telas/inicial-claro.png) | ![Configurações](docs/telas/configuracoes.png) | ![Barra da sessão com o menu de qualidade](docs/telas/sessao.png) |
+| ![Modo claro](docs/telas/inicial-claro.png) | ![Configurações](docs/telas/configuracoes.png) | ![Barra da sessão com o menu Mais aberto](docs/telas/sessao.png) |
 
 ## Como funciona
 
@@ -79,7 +79,7 @@
 | `android/` | o app Android: telas, gestos e vídeo (MediaCodec) em Kotlin, sem bibliotecas externas |
 | `crates/sonda`, `crates/trafego` | ferramentas para medir a rede e simular vídeo sobre o transporte |
 | `installer/` | o instalador do Windows (Inno Setup) |
-| `silli/` | identidade visual: marca, ícones, cores, fontes (Open Sans, licença OFL) e guia |
+| `silli/` | identidade visual: marca, ícones, `tokens.json` (cores e medidas), fontes (Barlow e Space Mono, licença OFL; ícones Lucide, ISC) e o conceito |
 
 ## Compilar
 
@@ -127,6 +127,6 @@ cargo run --release -p silli-ponto -- --publico <IPv4 do servidor>
 
 ## Visual
 
-O manual (`silli-manual-claude-code.pdf`) e o kit em `silli/` definem cores, marca e componentes. As
-peças ficam em `crates/tela/src/tema.rs` (Windows) e em `Visual.kt` (Android); as regras para telas
-novas estão no `CLAUDE.md`.
+O kit em `silli/` define a marca, as cores (`tokens.json`), as letras e os componentes
+(`componentes.md`); a ideia por trás está em `conceito.md`. As peças ficam em `crates/tela/src/tema.rs`
+(Windows) e em `Visual.kt` (Android); as regras para telas novas estão no `CLAUDE.md`.

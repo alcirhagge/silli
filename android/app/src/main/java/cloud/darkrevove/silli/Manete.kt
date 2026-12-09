@@ -86,7 +86,7 @@ class Manete(
     private var apertados = 0
     private var u = 1f
 
-    private val fonte = ctx.resources.getFont(R.font.open_sans_bold)
+    private val fonte = ctx.resources.getFont(R.font.barlow_semibold)
     private val fundo = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val traco = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val letra = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -269,15 +269,17 @@ class Manete(
             c.drawRoundRect(b.caixa, raio, raio, fundo)
             traco.color = CONTORNO
             c.drawRoundRect(b.caixa, raio, raio, traco)
-            letra.color = if (ligado) Visual.AMEIXA else Visual.CREME
+            letra.color = if (ligado) ATIVO_TEXTO else corDaLetra(b.nome)
             letra.textSize = (if (b.redondo) 20 else 15) * u
             val y = b.caixa.centerY() - (letra.descent() + letra.ascent()) / 2
             c.drawText(b.nome, b.caixa.centerX(), y, letra)
         }
         val r = caixaSair.height() / 2
-        fundo.color = Visual.CREME
+        fundo.color = SOLTO_FORTE
         c.drawRoundRect(caixaSair, r, r, fundo)
-        letra.color = Visual.AMEIXA
+        traco.color = CONTORNO
+        c.drawRoundRect(caixaSair, r, r, traco)
+        letra.color = TEXTO
         letra.textSize = 15 * u
         val y = caixaSair.centerY() - (letra.descent() + letra.ascent()) / 2
         c.drawText("Sair", caixaSair.centerX(), y, letra)
@@ -308,7 +310,7 @@ class Manete(
                 else -> { seta.moveTo(px + t, py); seta.lineTo(px - t / 2, py - t); seta.lineTo(px - t / 2, py + t) }
             }
             seta.close()
-            fundo.color = if (apertados and bit != 0) Visual.AMEIXA else Visual.CREME
+            fundo.color = if (apertados and bit != 0) ATIVO_TEXTO else TEXTO
             c.drawPath(seta, fundo)
         }
         traco.color = CONTORNO
@@ -336,11 +338,24 @@ class Manete(
         private const val LT = 0x10000
         private const val RT = 0x20000
 
-        // Por cima do vídeo: creme translúcido; apertado = manteiga quase opaca.
-        private const val SOLTO = 0x40FFF9E8
-        private const val BASE = 0x26FFF9E8
-        private const val PINO = 0x8CFFF9E8.toInt()
-        private const val CONTORNO = 0xB3FFF9E8.toInt()
-        private const val APERTADO = 0xE6FFF195.toInt()
+        // Por cima do jogo (silli/tokens.json, cores "gamer_*"): grafite translúcido com contorno
+        // claro, legível em cena clara e escura; apertado = âmbar quase opaco.
+        private const val SOLTO = 0x99151A20.toInt()
+        private const val SOLTO_FORTE = 0xE6151A20.toInt()
+        private const val BASE = 0x66151A20
+        private const val PINO = 0xD99EABB7.toInt()
+        private const val CONTORNO = 0xCC9EABB7.toInt()
+        private const val APERTADO = 0xF2FFB35C.toInt()
+        private const val ATIVO_TEXTO = 0xFF211406.toInt()
+        private const val TEXTO = 0xFFF3F1EB.toInt()
+
+        /** A, B, X e Y com as cores do controle de Xbox, em tons claros (leitura sobre o grafite). */
+        private fun corDaLetra(nome: String) = when (nome) {
+            "A" -> 0xFF8ADEB6.toInt()
+            "B" -> 0xFFFFA39A.toInt()
+            "X" -> 0xFF9BCBFF.toInt()
+            "Y" -> 0xFFFFD283.toInt()
+            else -> TEXTO
+        }
     }
 }

@@ -2,25 +2,34 @@
 
 ## Identidade visual
 
-- A referência é `silli-manual-claude-code.pdf` (medidas, componentes e estados) e o kit em `silli/`
-  (cores, marca, ícones, fontes e guia). Escreva **silli** em minúsculas nos textos da interface.
+- A referência é o kit em `silli/` (identidade de 09/12/2026, "Duas telas, um caminho", criada pelo agente 2
+  a pedido do Alcir): `conceito.md`, `componentes.md` e **`tokens.json`, a fonte da verdade das cores e medidas**;
+  marca em `silli/marca`, ícones do app em `silli/icones`, fontes em `silli/fontes` (Barlow para a interface,
+  Space Mono para os códigos, Lucide, licença ISC, para os ícones; só os usados, listados em
+  `silli/icones-usados.json`). Escreva **silli** em minúsculas nos textos da interface.
+- Grafite e âmbar no escuro, papel mineral no claro. O âmbar é só do gesto principal; verde = conectado,
+  vermelho = interrompido/encerrar, sempre com rótulo ou ícone. O mascote antigo saiu.
 - Cores, letras, medidas e componentes ficam **num lugar só** em cada app:
-  - Windows: `crates/tela/src/tema.rs` (as telas ficam em `telas.rs` e `conexoes.rs`);
-  - Android: `Visual.kt` (as cores do tema do sistema ficam em `res/values/estilo.xml`).
-- Tela nova usa essas peças. Se faltar uma, ela entra no tema, não na tela.
-- No Windows, as medidas são de mesa, pedido do Alcir em 01/12/2026 ("parece que tá pra celular"):
+  - Windows: `crates/tela/src/tema.rs` (as telas ficam em `telas.rs` e `conexoes.rs`); o teste
+    `cores_sao_as_do_kit` confere as paletas contra `silli/tokens.json`;
+  - Android: `Visual.kt` (o celular usa o modo escuro; as cores do tema do sistema ficam em
+    `res/values/estilo.xml`).
+- Tela nova usa essas peças. Se faltar uma, ela entra no tema, não na tela. Ícone em botão:
+  `.icone(tema::icone::X)` (Windows) e `.icone(Visual.Icone.X)` (Android); ícone novo entra em
+  `silli/icones-usados.json` e o kit é refeito.
+- No Windows, as medidas são de mesa (pedido do Alcir em 01/12/2026, "parece que tá pra celular"):
   controles de 36 px, letras de 14 px, títulos de 20 px e cartões com borda de 1 px. O **modo escuro é o
-  padrão**, com botão na barra de cima para o claro. Cores sempre por `tema::cor()` (paleta do modo
-  atual), nunca as constantes do kit direto na tela. O Android continua com as medidas do manual (48 px).
-- Tela inicial do Windows: código deste PC na coluna da esquerda, "Acessar outra tela" numa linha e as
-  conexões em cartões compactos que ocupam a largura toda. Senha, atualizações, atalhos e "Sair" ficam
-  em **Configurações**, não na tela inicial. Nada de cartões lado a lado com alturas diferentes.
+  padrão**, com o botão de sol/lua na barra de cima. Cores sempre por `tema::cor()` (paleta do modo atual).
+  O Android usa 48 dp.
+- Tela inicial do Windows: "Este PC" (o código em Space Mono 36) e "Acessar outra tela" lado a lado, com a
+  mesma altura; embaixo, as conexões salvas numa lista de linhas de largura inteira (prévia, nome, código,
+  Conectar, ⋮), agrupadas em pastas. Senha, atualizações, atalhos e "Sair" ficam em **Configurações**.
 - Os estados vêm de eventos reais: `Tentativa` (Windows, em `main.rs`) e `Motivo` (Android, em
   `crates/movel/src/motor.rs`). Não deduza o estado pelo texto do aviso; a exceção é a senha errada
   no Windows, comparada com `aperto::texto_resposta`.
 - A imagem remota e o cursor não recebem cor, filtro nem animação. A área em volta da imagem é preta.
-- Não edite à mão o que vem do kit: `res/drawable/icone*.xml`, `res/drawable/logo_clara.xml` e
-  `res/font/*` no Android são conversões ou cópias dos arquivos de `silli/`.
+- Não edite à mão o que vem do kit: `res/drawable/icone*.xml` e `res/drawable/logo.xml` no Android saem de
+  `android/ferramentas/svg_para_vetor.py`, e `res/font/*` são cópias de `silli/fontes`.
 
 ## Conferir as telas do Windows
 

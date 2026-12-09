@@ -1,20 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Igual ao de values/, com botões escuros na barra de navegação clara. -->
+<!-- Igual ao de values/, com botões claros na barra de navegação escura. -->
 <resources>
-    <style name="Silli" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/creme</item>
-        <item name="android:colorBackground">@color/creme</item>
-        <item name="android:colorAccent">@color/ameixa</item>
-        <item name="android:colorPrimary">@color/ameixa</item>
-        <item name="android:colorControlNormal">@color/ameixa</item>
-        <item name="android:textColorPrimary">@color/ameixa</item>
-        <item name="android:textColorSecondary">@color/ameixa</item>
-        <item name="android:fontFamily">@font/open_sans_regular</item>
-        <item name="android:windowLightStatusBar">true</item>
+    <style name="Silli" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/fundo</item>
+        <item name="android:colorBackground">@color/fundo</item>
+        <item name="android:colorAccent">@color/principal</item>
+        <item name="android:colorPrimary">@color/principal</item>
+        <item name="android:colorControlNormal">@color/texto</item>
+        <item name="android:colorControlActivated">@color/principal</item>
+        <item name="android:textColorPrimary">@color/texto</item>
+        <item name="android:textColorSecondary">@color/texto</item>
+        <item name="android:fontFamily">@font/barlow_regular</item>
+        <item name="android:windowLightStatusBar">false</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@color/creme</item>
+        <item name="android:navigationBarColor">@color/fundo</item>
         <item name="android:popupMenuStyle">@style/Menu</item>
         <item name="android:textAppearanceLargePopupMenu">@style/LinhaDoMenu</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>

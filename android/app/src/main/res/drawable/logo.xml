@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Gerado de silli/marca/logo-escura.svg por android/ferramentas/svg_para_vetor.py: não editar à mão. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="50.7317dp"
+    android:viewportWidth="164"
+    android:viewportHeight="52">
+    <group android:translateX="-0" android:translateY="-6">
+        <group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1">
+            <path android:fillColor="#FFB35C" android:pathData="M4 10H39L29 20H14V34L4 44Z M60 54H25L35 44H50V30L60 20Z M17 41L35 23H47L29 41Z" />
+        </group>
+        <group android:translateX="0" android:translateY="0" android:scaleX="1" android:scaleY="1">
+            <path android:fillColor="#F3F1EB" android:pathData="M98 28L93 33C91 30.7 88.7 29.6 85.6 29.6C82.6 29.6 81.3 30.6 81.3 32C81.3 33.6 83.4 34 87.1 34.8C93.7 36.1 98.6 38.4 98.6 44.2C98.6 50 93.5 53 86.2 53C80.4 53 75.7 50.9 72 47.3L77 42.1C79.8 44.8 83.1 46.2 86.4 46.2C89.7 46.2 91.2 45.4 91.2 44C91.2 42.4 89.3 42 85.1 41.1C78.9 39.8 74 37.8 74 32C74 26.7 78.8 23 85.8 23C90.9 23 95.1 24.8 98 28Z M104 12H112V20H104Z M104 24H112V52H104Z M120 12H128V52H120Z M136 12H144V52H136Z M152 12H160V20H152Z M152 24H160V52H152Z" />
+        </group>
+    </group>
+</vector>

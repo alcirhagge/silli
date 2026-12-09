@@ -2,17 +2,18 @@
 
 use crate::papel;
 use crate::recentes::{self, Recente};
-use crate::tema::{self, principal, rotulo, secundario, subtitulo, texto, titulo};
+use crate::tema::{self, icone, principal, rotulo, secundario, subtitulo, titulo};
 use eframe::egui;
 use silli_ponto::formata_codigo;
 use std::collections::{HashMap, HashSet};
 
 /// Largura mínima e máxima do cartão, e o espaço entre eles.
-const CARTAO: f32 = 220.0;
-const CARTAO_MAX: f32 = 320.0;
-const VAO: f32 = 16.0;
-/// Respiro dentro do cartão.
-const RESPIRO: f32 = 12.0;
+/// Altura de uma linha da lista (o kit pede 64 px no Windows).
+const LINHA: f32 = 62.0;
+/// Largura da prévia do papel de parede, à esquerda da linha.
+const PREVIA: f32 = 96.0;
+/// Abaixo disso a linha não mostra o código à direita (ele vai para baixo do nome).
+const LINHA_LARGA: f32 = 560.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Acao {
@@ -106,16 +107,31 @@ impl Conexoes {
     ) -> Option<Acao> {
         let mut acao = None;
         let mut nova = false;
-        if ui.available_width() < tema::FORMULARIO {
-            ui.add(egui::Label::new(titulo("Conexões salvas")).wrap());
-            nova = ui.add(secundario("Nova pasta")).clicked();
+        let n = lista.len();
+        let total = if n == 1 {
+            "1 conexão".to_string()
         } else {
-            tema::linha(ui, |ui| {
-                ui.label(titulo("Conexões salvas"));
-                ui.add_space(8.0);
-                nova = ui.add(secundario("Nova pasta")).clicked();
+            format!("{n} conexões")
+        };
+        let estreita = ui.available_width() < tema::FORMULARIO;
+        tema::linha(ui, |ui| {
+            ui.label(tema::simbolo(
+                icone::MONITOR_SMARTPHONE,
+                tema::cor().principal,
+            ));
+            ui.add(egui::Label::new(titulo("Conexões salvas")).truncate());
+            let direita = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(direita, |ui| {
+                let nome = if estreita { "" } else { "Nova pasta" };
+                let botao = secundario(nome)
+                    .icone(icone::FOLDER_PLUS)
+                    .descricao("Nova pasta");
+                nova = ui.add(botao).on_hover_text("Nova pasta").clicked();
+                if !estreita {
+                    ui.label(rotulo(&total));
+                }
             });
-        }
+        });
         if nova {
             self.edita(Edicao::NovaPasta(None), "");
         }
@@ -146,21 +162,13 @@ impl Conexoes {
                 let dica = "Pasta vazia. Use “Mover” em uma conexão para trazê-la.";
                 ui.add(egui::Label::new(rotulo(dica)).wrap());
             }
-            // Quantos cartões de pelo menos 220 px cabem; eles dividem a linha por igual.
-            let total = ui.available_width();
-            let colunas = (((total + VAO) / (CARTAO + VAO)) as usize).max(1);
-            let largura = ((total - VAO * (colunas - 1) as f32) / colunas as f32)
-                .floor()
-                .min(CARTAO_MAX);
-            for linha in dentro.chunks(colunas) {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = VAO;
-                    for r in linha {
-                        self.cartao(ui, r, largura, conectando, &mut acao);
-                    }
-                });
-                ui.add_space(VAO - 8.0);
-            }
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                for r in dentro {
+                    self.cartao(ui, r, conectando, &mut acao);
+                }
+            });
+            ui.add_space(8.0);
         }
         acao
     }
@@ -183,12 +191,15 @@ impl Conexoes {
         }
         let nome = if pasta.is_empty() { "Sem pasta" } else { pasta };
         tema::linha(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
             let (sinal, verbo) = if aberta {
-                ("−", "Recolher")
+                (icone::CHEVRON_DOWN, "Recolher")
             } else {
-                ("+", "Abrir")
+                (icone::CHEVRON_RIGHT, "Abrir")
             };
-            let botao = secundario(sinal).descricao(format!("{verbo} {nome}"));
+            let botao = tema::ferramenta("")
+                .icone(sinal)
+                .descricao(format!("{verbo} {nome}"));
             if ui.add(botao).clicked() {
                 aberta = !aberta;
                 if aberta {
@@ -197,12 +208,20 @@ impl Conexoes {
                     self.fechadas.insert(chave);
                 }
             }
-            ui.add(egui::Label::new(subtitulo(nome)).truncate());
-            ui.label(rotulo(format!("({n})")));
+            let pasta_icone = if aberta {
+                icone::FOLDER_OPEN
+            } else {
+                icone::FOLDER
+            };
+            ui.label(tema::simbolo(pasta_icone, tema::cor().suave));
+            ui.add(egui::Label::new(subtitulo(nome).color(tema::cor().suave)).truncate());
+            ui.label(rotulo(format!("{n}")));
             if pasta.is_empty() {
                 return;
             }
-            let opcoes = secundario("…").descricao(format!("Opções da pasta {nome}"));
+            let opcoes = tema::ferramenta("")
+                .icone(icone::ELLIPSIS_VERTICAL)
+                .descricao(format!("Opções da pasta {nome}"));
             tema::menu(ui, opcoes, |ui| {
                 if ui.add(tema::acao(ui, "Renomear pasta")).clicked() {
                     self.edita(Edicao::Pasta(pasta.to_string()), pasta);
@@ -220,54 +239,83 @@ impl Conexoes {
         aberta
     }
 
+    /// Uma conexão salva numa linha: prévia, nome e detalhe, código, Conectar e o menu "⋮".
     fn cartao(
         &mut self,
         ui: &mut egui::Ui,
         r: &Recente,
-        largura: f32,
         conectando: bool,
         acao: &mut Option<Acao>,
     ) {
-        // Respiro e 1 px de borda de cada lado.
-        let dentro = largura - 2.0 * RESPIRO - 2.0;
-        let conteudo = |ui: &mut egui::Ui| {
-            ui.set_width(dentro);
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-            let previa = self.previa(ui, r, dentro);
-            if previa.double_clicked() && !conectando {
-                *acao = Some(Acao::Conectar(r.codigo));
-            }
-            previa.context_menu(|ui| self.menu_cartao(ui, r, acao));
-            ui.add_space(4.0);
-            if self.edicao == Some(Edicao::Nome(r.codigo)) {
-                if let Some(novo) = self.campo(ui, "Nome da conexão", &r.nome) {
-                    *acao = Some(Acao::Renomear(r.codigo, novo));
-                }
-            } else {
-                ui.add(egui::Label::new(subtitulo(nome(r))).truncate());
-            }
-            let acesso = if r.senha.is_some() {
-                "senha salva"
-            } else {
-                "pede aceite"
-            };
-            ui.label(texto(formata_codigo(r.codigo)));
-            let detalhe = format!("{} · {acesso}", recentes::ha_quanto(r.quando));
-            ui.add(egui::Label::new(rotulo(detalhe)).truncate());
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let conectar = principal("Conectar").largura(dentro - tema::ALTURA - 8.0);
-                if ui.add_enabled(!conectando, conectar).clicked() {
-                    *acao = Some(Acao::Conectar(r.codigo));
-                }
-                let mais = secundario("…").descricao(format!("Mais ações de {}", nome(r)));
-                tema::menu(ui, mais, |ui| self.menu_cartao(ui, r, acao))
-                    .on_hover_text("Renomear, mover para uma pasta ou esquecer");
-            });
+        let larga = ui.available_width() >= LINHA_LARGA;
+        let acesso = if r.senha.is_some() {
+            "senha salva"
+        } else {
+            "pede aceite"
         };
+        let quando = recentes::ha_quanto(r.quando);
         ui.push_id(r.codigo, |ui| {
-            let moldura = tema::cartao().inner_margin(RESPIRO);
-            moldura.show(ui, |ui| ui.vertical(conteudo));
+            let moldura = tema::linha_de_lista().inner_margin(egui::Margin {
+                left: 0,
+                right: 10,
+                top: 0,
+                bottom: 0,
+            });
+            moldura.show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_min_height(LINHA);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let previa = self.previa(ui, r, if larga { PREVIA } else { 64.0 });
+                    if previa.double_clicked() && !conectando {
+                        *acao = Some(Acao::Conectar(r.codigo));
+                    }
+                    previa.context_menu(|ui| self.menu_cartao(ui, r, acao));
+                    let direita = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.with_layout(direita, |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let mais = tema::ferramenta("")
+                            .icone(icone::ELLIPSIS_VERTICAL)
+                            .descricao(format!("Mais ações de {}", nome(r)));
+                        tema::menu(ui, mais, |ui| self.menu_cartao(ui, r, acao))
+                            .on_hover_text("Renomear, mover para uma pasta ou esquecer");
+                        let conectar = secundario(if larga { "Conectar" } else { "" })
+                            .icone(icone::ARROW_RIGHT)
+                            .descricao("Conectar");
+                        if ui.add_enabled(!conectando, conectar).clicked() {
+                            *acao = Some(Acao::Conectar(r.codigo));
+                        }
+                        if larga {
+                            ui.add_space(24.0);
+                            ui.label(tema::codigo(formata_codigo(r.codigo)));
+                        }
+                        let esquerda = egui::Layout::left_to_right(egui::Align::Center);
+                        ui.with_layout(esquerda, |ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if self.edicao == Some(Edicao::Nome(r.codigo)) {
+                                    ui.add_space(6.0);
+                                    if let Some(novo) = self.campo(ui, "Nome da conexão", &r.nome)
+                                    {
+                                        *acao = Some(Acao::Renomear(r.codigo, novo));
+                                    }
+                                    ui.add_space(6.0);
+                                } else {
+                                    // Nome (20) + detalhe (17) + 2 de vão, no meio da linha.
+                                    ui.add_space(((LINHA - 39.0) / 2.0).floor());
+                                    ui.add(egui::Label::new(subtitulo(nome(r))).truncate());
+                                    let detalhe = if larga {
+                                        format!("{quando} · {acesso}")
+                                    } else {
+                                        format!("{} · {acesso}", formata_codigo(r.codigo))
+                                    };
+                                    ui.add(egui::Label::new(rotulo(detalhe)).truncate());
+                                }
+                            });
+                        });
+                    });
+                });
+            });
         });
     }
 
@@ -312,17 +360,35 @@ impl Conexoes {
             let nome = format!("previa-{}", r.codigo);
             Some(ui.ctx().load_texture(nome, cor, Default::default()))
         });
-        let altura = largura * papel::ALTURA as f32 / papel::LARGURA as f32;
         // Só um atalho do mouse: pelo teclado existe o botão Conectar.
         let sentido = egui::Sense::CLICK;
-        let (area, resposta) = ui.allocate_exact_size(egui::vec2(largura, altura), sentido);
+        let (area, resposta) = ui.allocate_exact_size(egui::vec2(largura, LINHA), sentido);
+        let cantos = egui::CornerRadius {
+            nw: 11,
+            sw: 11,
+            ne: 0,
+            se: 0,
+        };
         if let Some(t) = textura {
-            egui::Image::new(&*t).corner_radius(6.0).paint_at(ui, area);
+            // Recorta o meio do papel de parede na proporção da prévia.
+            let [w, h] = t.size().map(|v| v as f32);
+            let quer = largura / LINHA;
+            let uv = if w / h > quer {
+                let sobra = (1.0 - quer * h / w) / 2.0;
+                egui::Rect::from_min_max(egui::pos2(sobra, 0.0), egui::pos2(1.0 - sobra, 1.0))
+            } else {
+                let sobra = (1.0 - w / (quer * h)) / 2.0;
+                egui::Rect::from_min_max(egui::pos2(0.0, sobra), egui::pos2(1.0, 1.0 - sobra))
+            };
+            egui::Image::new(&*t)
+                .uv(uv)
+                .corner_radius(cantos)
+                .paint_at(ui, area);
             return resposta.on_hover_text("Dois cliques: conectar");
         }
         let p = ui.painter();
         let cores = tema::cor();
-        p.rect_filled(area, 6.0, cores.destaque);
+        p.rect_filled(area, cantos, cores.destaque);
         let letra = nome(r).chars().next().unwrap_or('?').to_uppercase();
         p.text(
             area.center(),
@@ -553,17 +619,19 @@ mod testes {
     }
 
     #[test]
-    fn cartoes_quebram_a_linha_em_vez_de_sair_da_tela() {
-        let longo = "Um nome bem comprido que não cabe inteiro no cartão";
-        for (largura, por_linha) in [(300.0, 1), (500.0, 2), (984.0, 4)] {
-            let lista = (1..=5).map(|n| conexao(n, longo, "")).collect();
-            let h = abre_com(largura, &[], lista);
+    fn uma_conexao_por_linha_sem_sair_da_tela() {
+        let longo = "Um nome bem comprido que não cabe inteiro na linha da lista de conexões";
+        let lista: Vec<_> = (1..=5).map(|i| conexao(i, longo, "")).collect();
+        for largura in [300.0, 500.0, 984.0] {
+            let h = abre_com(largura, &[], lista.clone());
             let botoes: Vec<_> = h.get_all_by_label("Conectar").map(|b| b.rect()).collect();
             assert_eq!(botoes.len(), 5);
             assert!(botoes.iter().all(|r| r.right() <= largura), "{botoes:?}");
-            let na_primeira = |r: &&egui::Rect| r.top() == botoes[0].top();
-            let quantos = botoes.iter().filter(na_primeira).count();
-            assert_eq!(quantos, por_linha, "em {largura}: {botoes:?}");
+            // Cada conexão numa linha própria, uma abaixo da outra.
+            assert!(
+                botoes.windows(2).all(|par| par[1].top() >= par[0].bottom()),
+                "em {largura}: {botoes:?}"
+            );
         }
     }
 

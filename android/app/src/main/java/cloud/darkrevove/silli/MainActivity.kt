@@ -124,7 +124,7 @@ class MainActivity : Activity() {
     private fun monta() {
         fun dp(v: Int) = Visual.dp(this, v)
 
-        campoCodigo = Visual.Campo(this, "Código do dispositivo", "123 456 789")
+        campoCodigo = Visual.Campo(this, "Código do outro PC", "000 000 000", mono = true)
         codigo.apply {
             inputType = InputType.TYPE_CLASS_PHONE
             filters = arrayOf(InputFilter.LengthFilter(11))
@@ -136,7 +136,7 @@ class MainActivity : Activity() {
             })
             imeOptions = EditorInfo.IME_ACTION_NEXT
         }
-        campoSenha = Visual.Campo(this, "Senha (opcional)", "Em branco: pedir para aceitarem")
+        campoSenha = Visual.Campo(this, "Senha", "Opcional: sem ela, pedem para aceitar")
         senha.apply {
             val letra = typeface
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -150,14 +150,14 @@ class MainActivity : Activity() {
         }
         lembrar = CheckBox(this).apply {
             text = "Lembrar a senha neste celular"
-            setTextColor(Visual.AMEIXA)
+            setTextColor(Visual.TEXTO)
             textSize = 16f
             minHeight = dp(Visual.ALTURA)
             // Marcada de saída; a escolha de quem desmarcar vale para as próximas vezes.
             isChecked = opcoes().getBoolean(LEMBRAR, true)
             setOnCheckedChangeListener { _, sim -> opcoes().edit().putBoolean(LEMBRAR, sim).apply() }
         }
-        botao = Visual.principal(this, "Conectar") { if (tentativa == null) conecta() }
+        botao = Visual.principal(this, "Conectar") { if (tentativa == null) conecta() }.icone(Visual.Icone.SETA)
         cancelar = Visual.secundario(this, "Cancelar") {
             tentativa?.let { Nativo.encerra(it.sessao) }
         }
@@ -188,16 +188,25 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
             val logo = ImageView(context).apply {
-                setImageResource(R.drawable.logo_clara)
+                setImageResource(R.drawable.logo)
                 contentDescription = "silli"
             }
-            addView(logo, LinearLayout.LayoutParams(dp(160), dp(81)))
+            addView(logo, LinearLayout.LayoutParams(dp(126), dp(40)))
             val versao = "Versão\u00a0${BuildConfig.VERSION_NAME}"
             val direita = Visual.rotulo(context, versao).apply { gravity = Gravity.END }
             addView(direita, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
         }
         val formulario = Visual.cartao(this).apply {
-            poe(this, Visual.titulo(context, "Acessar outra tela"), 0)
+            val cabeca = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(Visual.icone(context, Visual.Icone.ENTRAR, Visual.PRINCIPAL, 20))
+                addView(
+                    Visual.titulo(context, "Acessar outra tela"),
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = dp(10) },
+                )
+            }
+            poe(this, cabeca, 0)
+            poe(this, Visual.rotulo(context, "Use o código do PC que você quer acessar."), 4)
             poe(this, campoCodigo, 16)
             poe(this, campoSenha, 16)
             poe(this, lembrar, 8)
@@ -217,7 +226,7 @@ class MainActivity : Activity() {
                 runCatching {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(Atualizacao.PAGINA)))
                 }
-            }
+            }.icone(Visual.Icone.BAIXAR)
             poe(this, baixar, 16)
         }
         val coluna = LinearLayout(this).apply {
@@ -242,7 +251,7 @@ class MainActivity : Activity() {
             addView(coluna, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, meio))
         }
         val raiz = ScrollView(this).apply {
-            setBackgroundColor(Visual.CREME)
+            setBackgroundColor(Visual.FUNDO)
             isFillViewport = true
             addView(fora)
         }
@@ -259,8 +268,8 @@ class MainActivity : Activity() {
     }
 
     /** Aviso comum e controles de acordo com haver ou não uma tentativa em andamento. */
-    private fun mostra(s: String, cor: Int = Visual.AMEIXA) {
-        if (cor == Visual.AMEIXA) {
+    private fun mostra(s: String, cor: Int = Visual.TEXTO) {
+        if (cor == Visual.TEXTO) {
             aviso.setTextColor(cor)
             aviso.text = s
         } else {
@@ -274,7 +283,7 @@ class MainActivity : Activity() {
         aparece(cancelar, ocupado)
         aparece(explica, false)
         aparece(tentar, false)
-        botao.text = if (ocupado) "Conectando…" else "Conectar"
+        botao.text = if (ocupado) "Conectando…" else Visual.comIcone(this, Visual.Icone.SETA, "Conectar")
         botao.isEnabled = !ocupado
         listOf(campoCodigo, campoSenha, lembrar).forEach { it.isEnabled = !ocupado }
         botoesConectar.forEach { it.isEnabled = !ocupado }
@@ -319,8 +328,8 @@ class MainActivity : Activity() {
         itens.forEach { r ->
             val numero = formata(r.codigo.toString())
             val acesso = if (r.temSenha) "senha salva" else "sem senha salva"
-            val conectar = Visual.principal(this, "Conectar") {
-                if (tentativa != null) return@principal
+            val conectar = Visual.secundario(this, "Conectar") {
+                if (tentativa != null) return@secundario
                 codigo.setText(numero)
                 val guardada = r.senha()
                 senha.setText(guardada ?: "")
@@ -331,17 +340,25 @@ class MainActivity : Activity() {
                     senha.requestFocus()
                 }
             }
+            conectar.icone(Visual.Icone.SETA)
             conectar.contentDescription = "Conectar a ${r.nome}"
             conectar.isEnabled = tentativa == null
             botoesConectar.add(conectar)
-            val remover = Visual.secundario(this, "Remover") { confirmaApagar(r) }
+            val remover = Visual.perigo(this, "Remover") { confirmaApagar(r) }.icone(Visual.Icone.LIXO)
             remover.contentDescription = "Remover ${r.nome}"
+            val acoes = LinearLayout(this).apply {
+                addView(conectar, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(
+                    remover,
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { leftMargin = Visual.dp(this@MainActivity, 8) },
+                )
+            }
             val cartao = Visual.cartao(this).apply {
                 poe(this, Visual.subtitulo(context, r.nome), 0)
-                poe(this, Visual.texto(context, numero), 0)
-                poe(this, Visual.rotulo(context, acesso), 0)
-                poe(this, conectar, 16)
-                poe(this, remover, 8)
+                poe(this, Visual.codigo(context, numero, 14), 2)
+                val cor = if (r.temSenha) Visual.CONECTADO else Visual.SUAVE
+                poe(this, Visual.rotulo(context, "●  $acesso", cor), 6)
+                poe(this, acoes, 14)
             }
             poe(lista, cartao, 16)
         }

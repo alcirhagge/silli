@@ -310,11 +310,11 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
     private fun monta() {
         tela = TelaRemota(this, teclado, ::evento)
         tela.touchpad = prefs.getBoolean("touchpad", true)
-        espera = Visual.texto(this, "Esperando a imagem do PC…", Visual.CREME).apply {
+        espera = Visual.texto(this, "Esperando a imagem do PC…", Visual.TEXTO).apply {
             gravity = Gravity.CENTER
         }
         medidas = Visual.rotulo(this, "").apply {
-            setBackgroundColor(Visual.CREME)
+            setBackgroundColor(Visual.SUPERFICIE)
             val p = Visual.dp(context, 8)
             setPadding(p, p, p, p)
             visibility = View.GONE
@@ -364,7 +364,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
         montaMenu()
         montaPainel()
-        painel.setBackgroundColor(Visual.CREME)
+        painel.setBackgroundColor(Visual.SUPERFICIE)
         val raiz = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
@@ -397,7 +397,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             ellipsize = TextUtils.TruncateAt.END
         }
         resumo = Visual.rotulo(ctx, "")
-        val fechar = Visual.tecla(ctx, "✕") { fechaMenu() }.apply {
+        val fechar = Visual.tecla(ctx, "") { fechaMenu() }.icone(Visual.Icone.FECHAR).apply {
             isFocusable = false
             contentDescription = "Fechar o menu"
         }
@@ -407,8 +407,8 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             addView(fechar, LinearLayout.LayoutParams(Visual.dp(ctx, Visual.ALTURA), Visual.dp(ctx, Visual.ALTURA)))
         }
 
-        botaoTouchpad = opcao("Touchpad") { mudaModo(true) }
-        botaoDireto = opcao("Toque direto") { mudaModo(false) }
+        botaoTouchpad = opcao("Touchpad") { mudaModo(true) }.icone(Visual.Icone.TOUCHPAD)
+        botaoDireto = opcao("Toque direto") { mudaModo(false) }.icone(Visual.Icone.MAO)
         mostraModo()
         botaoDeitada = opcao("Deitada") { mudaGiro(false) }
         botaoGira = opcao("Gira com o celular") { mudaGiro(true) }
@@ -432,15 +432,17 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         val acoes = Visual.grade(
             ctx,
             listOf(
-                botao("Teclado") { fechaMenu(); abreTeclas() },
-                botao("Botão direito") { fechaMenu(); tela.cliqueDireito() },
-                botao("Modo gamer") { fechaMenu(); entraGamer() },
+                botao("Teclado") { fechaMenu(); abreTeclas() }.icone(Visual.Icone.TECLADO),
+                botao("Botão direito") { fechaMenu(); tela.cliqueDireito() }.icone(Visual.Icone.CLIQUE),
+                botao("Modo gamer") { fechaMenu(); entraGamer() }.icone(Visual.Icone.GAMER),
                 botao("Ctrl+Alt+Del") { fechaMenu(); evento(Nativo.CTRL_ALT_DEL, 0, 0) },
             ),
             2,
             Visual.ALTURA,
         )
-        val encerrar = Visual.principal(ctx, "Encerrar sessão") { sai() }.apply { isFocusable = false }
+        val encerrar = Visual.perigo(ctx, "Encerrar sessão") { sai() }
+            .icone(Visual.Icone.SAIR)
+            .apply { isFocusable = false }
 
         val coluna = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -454,7 +456,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 if (coluna.childCount > 0) topMargin = antes
             },
         )
-        fun secao(nome: String) = poe(Visual.rotulo(ctx, nome).apply {
+        fun secao(nome: String) = poe(Visual.rotuloForte(ctx, nome, Visual.SUAVE).apply {
             if (Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
         }, 3 * vao)
         poe(topo)
@@ -471,7 +473,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         poe(botaoSom)
         poe(botaoTexto)
         poe(botaoMedidas)
-        poe(botao("Ajuda") { ajuda() }, 3 * vao)
+        poe(botao("Ajuda") { ajuda() }.icone(Visual.Icone.AJUDA), 3 * vao)
         poe(encerrar)
 
         lateral = ScrollView(ctx).apply {

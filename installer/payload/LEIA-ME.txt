@@ -1,6 +1,8 @@
-﻿silli 0.1.0 — Build 25 — Windows x64
+﻿silli 0.1.0 — Build 26 — Windows x64
 
-Instale a Build 25 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
+Instale a Build 26 nos dois computadores, confirmando a solicitação de Administrador. A versão aparece no título da janela. O instalador registra o serviço SilliHost e aguarda o agente do Silli ficar ativo; se isso não acontecer em 20 segundos, mostra um aviso e o caminho do log. Use o código e a senha do PC acessado para conectar.
+
+Visual novo: grafite e âmbar, com o modo escuro como padrão (o botão de sol/lua na barra de cima troca para o claro). Na tela inicial, "Este PC" e "Acessar outra tela" ficam lado a lado, e as conexões salvas viram uma lista com prévia, nome, código e Conectar. Senha, atualizações, atalhos e Sair ficam em Configurações.
 
 Barra da sessão: uma linha só. Chat, Arquivos e Som; Monitor, Qualidade e Tela cheia; Mais; e Encerrar sessão, sempre à vista. Em Mais ficam a captura do mouse, Ctrl+Alt+Del, o volume, o texto copiado, o diagnóstico e as atualizações. Em janela menor, o que não cabe também vai para Mais.
 

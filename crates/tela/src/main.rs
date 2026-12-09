@@ -76,8 +76,8 @@ use std::time::{Duration, Instant};
 use util::{abre, candidato_local, ms, num, opcao, resolve};
 
 const PORTA: u16 = 47800;
-const TITULO_APP: &str = "silli 0.1.0 - Build 25";
-const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}25";
+const TITULO_APP: &str = "silli 0.1.0 - Build 26";
+const VERSAO: &str = "Versão 0.1.0 · Build\u{a0}26";
 
 fn main() -> ExitCode {
     timer_fino();
@@ -2303,7 +2303,7 @@ impl eframe::App for AppSilli {
                     self.rect_imagem = None;
                     ui.centered_and_justified(|ui| {
                         let aviso = "Falha ao desenhar o vídeo. Abra Mais opções e Diagnóstico.";
-                        ui.label(tema::texto(aviso).color(tema::CREME))
+                        ui.label(tema::texto(aviso).color(tema::SOBRE_PRETO))
                             .on_hover_text(erro);
                     });
                 } else if has_video {
@@ -2327,7 +2327,7 @@ impl eframe::App for AppSilli {
                         egui::Align2::CENTER_CENTER,
                         txt,
                         egui::FontId::proportional(16.0),
-                        tema::CREME,
+                        tema::SOBRE_PRETO,
                     );
                 }
             });
