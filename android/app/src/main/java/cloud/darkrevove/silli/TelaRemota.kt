@@ -44,6 +44,11 @@ class TelaRemota(
     private var tx = 0f
     private var ty = 0f
 
+    /** Teclado do celular aberto: a imagem aproxima em volta do cursor, onde o texto entra. */
+    private var lupa = false
+    private var lupaPendente = false
+    private var zoomAntes = 1f
+
     /** Cursor, em pixels da tela do PC. */
     private var cx = 0f
     private var cy = 0f
@@ -102,6 +107,29 @@ class TelaRemota(
 
     fun cliqueDireito() = clica(DIREITO)
 
+    /**
+     * Liga ao abrir o teclado do celular: a área da imagem encolhe, então aproxima até encher a
+     * largura (pelo menos 2×) com o cursor no meio. Ao fechar, volta ao zoom de antes.
+     */
+    fun lupa(liga: Boolean) {
+        if (liga == lupa) return
+        lupa = liga
+        if (liga) {
+            zoomAntes = zoom
+            lupaPendente = true
+        } else {
+            zoom = zoomAntes
+        }
+        requestLayout()
+    }
+
+    private fun aproxima() {
+        val cheio = (width / vw.toFloat()) / encaixe()
+        zoom = max(cheio, LUPA).coerceAtMost(MAX_ZOOM)
+        tx = width / 2f - cx * escala()
+        ty = height / 2f - cy * escala()
+    }
+
     /** Solta o que estiver apertado (app saiu da frente, sessão fechando…). */
     fun soltaTudo() {
         removeCallbacks(aoSegurar)
@@ -132,6 +160,11 @@ class TelaRemota(
         poe(ponteiro, w, h)
         video.pivotX = 0f
         video.pivotY = 0f
+        // O teclado abre aos poucos: refaz a lupa a cada tamanho novo enquanto ela vale.
+        if (lupa && (mudou || lupaPendente) && vw > 0 && w > 0 && h > 0) {
+            lupaPendente = false
+            aproxima()
+        }
         acompanha()
     }
 
@@ -391,6 +424,9 @@ class TelaRemota(
         const val DIREITO = 1
         const val VELOCIDADE = 1.2f
         const val MAX_ZOOM = 6f
+
+        /** Zoom mínimo da lupa do teclado. */
+        private const val LUPA = 2f
         const val RODA_POR_PASSO = 40
     }
 }

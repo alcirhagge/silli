@@ -285,6 +285,25 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         }
     }
 
+    /** Teclado do celular abrindo ou fechando (inclusive pelo voltar): liga e desliga a lupa. */
+    private fun acompanhaTeclado() {
+        window.decorView.setOnApplyWindowInsetsListener { v, ins ->
+            val aberto = if (Build.VERSION.SDK_INT >= 30) {
+                ins.isVisible(WindowInsets.Type.ime())
+            } else {
+                @Suppress("DEPRECATION")
+                ins.systemWindowInsetBottom > v.height / 5
+            }
+            tela.lupa(aberto)
+            if (!aberto && tecladoSistema) {
+                tecladoSistema = false
+                abc.marcado = false
+                if (painel.visibility != View.VISIBLE && !menuAberto()) telaCheia(true)
+            }
+            v.onApplyWindowInsets(ins)
+        }
+    }
+
     override fun onCreate(salvo: Bundle?) {
         super.onCreate(salvo)
         sessao = intent.getLongExtra(SESSAO, 0)
@@ -364,6 +383,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
 
         montaMenu()
         montaPainel()
+        acompanhaTeclado()
         painel.setBackgroundColor(Visual.SUPERFICIE)
         val raiz = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -432,14 +452,15 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         val acoes = Visual.grade(
             ctx,
             listOf(
-                botao("Teclado") { fechaMenu(); abreTeclas() }.icone(Visual.Icone.TECLADO),
+                botao("Teclado") { fechaMenu(); abreTexto() }.icone(Visual.Icone.TECLADO),
+                botao("Teclas do PC") { fechaMenu(); abreTeclas() }.icone(Visual.Icone.COMANDO),
                 botao("Botão direito") { fechaMenu(); tela.cliqueDireito() }.icone(Visual.Icone.CLIQUE),
                 botao("Modo gamer") { fechaMenu(); entraGamer() }.icone(Visual.Icone.GAMER),
-                botao("Ctrl+Alt+Del") { fechaMenu(); evento(Nativo.CTRL_ALT_DEL, 0, 0) },
             ),
             2,
             Visual.ALTURA,
         )
+        val ctrlAltDel = botao("Ctrl+Alt+Del") { fechaMenu(); evento(Nativo.CTRL_ALT_DEL, 0, 0) }
         val encerrar = Visual.perigo(ctx, "Encerrar sessão") { sai() }
             .icone(Visual.Icone.SAIR)
             .apply { isFocusable = false }
@@ -465,6 +486,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         poe(Visual.grade(ctx, listOf(botaoTouchpad, botaoDireto), 2))
         secao("Ações")
         poe(acoes)
+        poe(ctrlAltDel)
         secao("Imagem")
         poe(botaoMonitor)
         poe(botaoQualidade)
@@ -562,7 +584,7 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
      * Antes do Android 11, o teclado do celular não empurra a tela quando as barras estão
      * escondidas: com o painel de teclas aberto, elas voltam.
      */
-    private fun tecladoNoAndroidAntigo() = Build.VERSION.SDK_INT < 30 && painel.visibility == View.VISIBLE
+    private fun tecladoNoAndroidAntigo() = Build.VERSION.SDK_INT < 30 && tecladoSistema
 
     // ------------------------------------------------------------------ modo gamer
 
@@ -670,9 +692,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
                 contentDescription = "Teclas: $nome"
             }
         }
-        abc = Visual.tecla(this, "abc") { mostraTecladoSistema(!tecladoAberto()) }.apply {
+        abc = Visual.tecla(this, "abc") { abreTexto() }.apply {
             isFocusable = false
-            contentDescription = "Mostrar ou esconder o teclado do celular"
+            contentDescription = "Trocar para o teclado do celular"
         }
         fecharTeclas = Visual.tecla(this, "Fechar") { fechaTeclas() }.apply {
             isFocusable = false
@@ -882,8 +904,20 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
         abc.marcado = sim
     }
 
+    /** Teclas do PC (Ctrl, F1–F12, setas, atalhos), sem o teclado do celular. */
     private fun abreTeclas() {
+        if (tecladoSistema || tecladoAberto()) mostraTecladoSistema(false)
         painel.visibility = View.VISIBLE
+        telaCheia(true)
+    }
+
+    /**
+     * Teclado do celular para digitar, sem o painel de teclas: os dois juntos deixavam a imagem
+     * minúscula. Ctrl/Alt/Shift presos no painel continuam valendo aqui.
+     */
+    private fun abreTexto() {
+        painel.visibility = View.GONE
+        tecladoSistema = true
         if (tecladoNoAndroidAntigo()) telaCheia(false)
         mostraTecladoSistema(true)
     }
@@ -931,8 +965,9 @@ class SessaoActivity : Activity(), SurfaceHolder.Callback {
             "Arraste a lingueta para cima ou para baixo para mudá-la de lugar.\n\n" +
             "Touchpad: o dedo empurra o cursor.\n" +
             "Toque direto: o clique vai onde você tocar.\n\n" +
-            "Teclado: abre o teclado do celular e as teclas do PC (setas, F1 a F12 e " +
-            "atalhos). \"abc\" mostra ou esconde o teclado do celular.\n" +
+            "Teclado: abre o teclado do celular para digitar; a imagem aproxima onde o " +
+            "cursor está. Teclas do PC: setas, F1 a F12 e atalhos (\"abc\" troca para o " +
+            "teclado do celular).\n" +
             "Segurar uma seta ou ⌫ repete.\n" +
             "Ctrl, Alt, Shift e Win valem para a próxima tecla ou clique.\n\n" +
             "Modo gamer: o celular vira um controle de Xbox no PC (o PC precisa do " +
